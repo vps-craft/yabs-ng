@@ -636,7 +636,7 @@ fn build_advice(
         if archetype == "Storage / Archival" {
             return "Best kept for cold backups, object archiving, or non-urgent bulk storage; avoid latency-sensitive apps or databases due to active host/I/O contention".to_string();
         }
-        return "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or real-time gateways due to active host/storage contention".to_string();
+        return "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or real-time services due to active host/storage contention".to_string();
     }
 
     let base = match archetype {
