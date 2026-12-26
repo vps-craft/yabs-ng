@@ -814,6 +814,64 @@ fn peak_rate_follows_reachable_iperf_measurements_not_counts_or_order() {
 }
 
 #[test]
+fn directional_retransmission_findings_follow_peak_throughput_and_window() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for (send, recv, up, down, scope, health, location, cause) in [
+        (22.4, 0.0, 500., 40., "steady_state", HealthStatus::Warn, "22.4% (send)", "egress rate policing"),
+        (0.1, 18.2, 500., 40., "steady_state", HealthStatus::Warn, "18.2% (recv)", "return-path congestion"),
+        (0.1, 17.1, 40., 500., "steady_state", HealthStatus::Warn, "17.1% (recv)", "ingress rate policing"),
+        (15.0, 0.0, 40., 500., "full_window", HealthStatus::Warn, "15.0% (send)", "outbound congestion"),
+        (1.0, 0.1, 500., 500., "steady_state", HealthStatus::Watch, "1.0% (send)", "policing"),
+        (0.0, 0.1, 500., 500., "full_window", HealthStatus::Pass, "0.100% (recv)", "peak"),
+    ] {
+        report.network = NetworkBenchResult {
+            nodes: vec![NetworkNodeProbe {
+                region: "EU-West".into(), provider: "Eranium".into(), status: "ok".into(),
+                engine: Some("iperf3".into()), reachable: true,
+                send_mbps: Some(up), recv_mbps: Some(down),
+                send_retransmit_pct: Some(send), recv_retransmit_pct: Some(recv),
+                retransmit_pct: Some(send.max(recv)), retransmit_scope: Some(scope.into()),
+                ..Default::default()
+            }],
+            iperf3_used: true, ..Default::default()
+        };
+        let v = evaluate(&report);
+        assert_eq!(v.scorecard.network.health, health);
+        let findings = match health {
+            HealthStatus::Warn => &v.warnings,
+            HealthStatus::Watch => &v.watches,
+            _ => &v.notes,
+        };
+        assert!(findings.iter().any(|s| s.contains(&scope.replace('_', "-"))
+            && s.contains(&format!("{location} on EU-West (Eranium)")) && s.contains(cause)), "{findings:?}");
+    }
+}
+
+#[test]
+fn startup_retransmissions_do_not_enter_the_verdict_or_grade() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.network = NetworkBenchResult {
+        nodes: vec![NetworkNodeProbe {
+            engine: Some("iperf3".into()), reachable: true, status: "ok".into(),
+            send_mbps: Some(3400.), recv_mbps: Some(3400.),
+            send_retransmit_pct: Some(0.), recv_retransmit_pct: Some(0.),
+            retransmit_pct: Some(0.), retransmits: Some(0),
+            retransmit_scope: Some("steady_state".into()), omit_secs: Some(2),
+            ..Default::default()
+        }],
+        iperf3_used: true, ..Default::default()
+    };
+    let baseline = evaluate(&report);
+    report.network.nodes[0].startup_send_retransmits = Some(1_000_000);
+    let v = evaluate(&report);
+    assert_eq!(v.scorecard.network.health, HealthStatus::Pass);
+    assert_eq!(v.scorecard.network.grade.as_str(), "S");
+    assert_eq!(v, baseline);
+}
+
+#[test]
 fn estimates_keep_policing_distinct_from_loss_on_each_route() {
     use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();

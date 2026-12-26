@@ -121,21 +121,31 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             if let Some((node, severe_pct)) = rate.congestion {
                 flags.push("Net Congestion");
                 net_warn = true;
-                warnings.push(format!(
-                    "Estimated TCP retransmission rate {severe_pct:.1}% on {}. Possible congestion or packet loss.",
-                    node.iperf3_path()
-                ));
+                let finding = node.retransmission_finding(severe_pct, false);
+                let healthy = |mbps: Option<f64>| {
+                    mbps.is_some_and(|v| v >= crate::thresholds::NET_RETR_HEALTHY_MBPS)
+                };
+                let cause = match node.retransmit_direction() {
+                    Some("send") if healthy(node.send_mbps) =>
+                        "Despite healthy throughput, egress rate policing or aggressive congestion control is possible.",
+                    Some("recv") if healthy(node.recv_mbps) =>
+                        "Despite healthy throughput, ingress rate policing or aggressive congestion control is possible.",
+                    Some("send") => "Possible outbound congestion or packet loss.",
+                    Some("recv") => "Possible return-path congestion or packet loss.",
+                    _ => "Possible congestion or packet loss.",
+                };
+                warnings.push(format!("{finding}. {cause}"));
                 if !std::ptr::eq(node, peak) {
-                    notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}% on {}", peak.iperf3_path()));
+                    notes.push(peak.retransmission_finding(pct, true));
                 }
             } else if rate.elevated() {
                 net_watch = true;
                 watches.push(format!(
-                    "Estimated TCP retransmission rate {pct:.1}% on {} with healthy throughput. Possible rate shaping (policing).",
-                    peak.iperf3_path()
+                    "{} with healthy throughput. Possible rate shaping (policing).",
+                    peak.retransmission_finding(pct, false)
                 ));
             } else if pct > 0.0 {
-                notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}% on {}", peak.iperf3_path()));
+                notes.push(peak.retransmission_finding(pct, true));
             }
         }
         if let Some(max_retr) = ctx.net_max_retransmits {

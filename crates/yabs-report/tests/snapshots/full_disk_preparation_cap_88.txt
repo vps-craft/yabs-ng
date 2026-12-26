@@ -48,11 +48,11 @@
 ▸ DISK I/O (Disk preparation did not complete)
 
 ▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)
-  Region  │ Provider     │ IP   │      Send │      Recv │   Retr │       RTT │ Status
-  ────────┼──────────────┼──────┼───────────┼───────────┼────────┼───────────┼──────────
-  EU-West │ Clouvider    │ --   │    failed │  672 Mbps │   2138 │    8.5 ms │ partial
-  US-East │ Leaseweb     │ --   │  717 Mbps │  335 Mbps │  57.8k │   78.5 ms │ ok
-  AP-East │ Leaseweb     │ --   │  323 Mbps │   20 Mbps │   8978 │  191.2 ms │ ok
+  Region  │ Provider    │ IP   │     Send │     Recv │   Retr(S/R) │      RTT │ Status
+  ────────┼─────────────┼──────┼──────────┼──────────┼─────────────┼──────────┼─────────
+  EU-West │ Clouvider   │ --   │   failed │ 672 Mbps │     --/2.1k │   8.5 ms │ partial
+  US-East │ Leaseweb    │ --   │ 717 Mbps │ 335 Mbps │ 30.0k/27.8k │  78.5 ms │ ok
+  AP-East │ Leaseweb    │ --   │ 323 Mbps │  20 Mbps │   4.5k/4.5k │ 191.2 ms │ ok
 
 ▸ FINAL VERDICT
   ╭────────────────────────────────────────────────────────────────────────────────────╮

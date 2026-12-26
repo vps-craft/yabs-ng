@@ -166,6 +166,25 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
             if node.send_mbps.is_some() || node.recv_mbps.is_some() {
                 metrics.push(format!("Up {}", net_direction(node, node.send_mbps, node.send_failure)));
                 metrics.push(format!("Down {}", net_direction(node, node.recv_mbps, node.recv_failure)));
+                if node.engine.as_deref() == Some("iperf3") || node.retransmits.is_some()
+                    || node.send_retransmits.is_some() || node.recv_retransmits.is_some()
+                {
+                    metrics.push(format!("Retr(S/R) {}", crate::format::net_retransmits(node)));
+                    // Keep each direction with its unit and the pair with its label.
+                    let limit = ctx.width.saturating_sub(super::primitives::SIMPLE_LABEL_WIDTH + 4);
+                    if visible_width(&metrics.join(&ctx.sep)) > limit {
+                        let header = metrics.len() - 3;
+                        write_row(out, ctx, "Network", &metrics[..header]);
+                        let tail = &metrics[header..];
+                        if visible_width(&tail.join(&ctx.sep)) <= limit {
+                            write_row(out, ctx, "", tail);
+                        } else {
+                            write_row(out, ctx, "", &tail[..2]);
+                            write_row(out, ctx, "", &tail[2..]);
+                        }
+                        continue;
+                    }
+                }
             }
             if metrics.len() == 1 || !node.reachable {
                 metrics.push(net_status(node).into());
@@ -205,10 +224,9 @@ pub(super) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCt
     // Keep the rate visible even if other findings occupied both summary rows.
     let mut shown = verdict.warnings.iter().chain(&verdict.watches).take(2);
     if let Some((node, pct)) = report.network.peak_retransmission() {
-        let path = node.iperf3_path();
-        let finding = format!("TCP retransmission rate {pct:.1}% on {path}");
+        let finding = node.retransmission_finding(pct, false);
         if !shown.any(|line| line.contains(&finding)) {
-            write_row(out, ctx, "TCP retr", &[format!("Estimated peak {pct:.3}% on {path}")]);
+            write_row(out, ctx, "TCP retr", &[node.retransmission_finding(pct, true)]);
         }
     }
     if verdict.warnings.len() + verdict.watches.len() > 2 {

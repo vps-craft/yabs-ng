@@ -35,7 +35,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .filter(|(_, p99)| p99.is_finite())
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let net_max_retransmits = net_res.nodes.iter()
-        .filter(|node| node.retransmit_pct.is_none())
+        .filter(|node| node.peak_retransmit_pct().is_none())
         .filter_map(|node| node.retransmits).max();
     let severe_rate = |node: &NetworkNodeProbe, pct: f64| {
         use crate::thresholds::{NET_RETR_HEALTHY_MBPS, NET_RETR_WARN_PCT, NET_RETR_WATCH_PCT};
@@ -238,7 +238,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_has_bidirectional_50m: tested().any(|node| {
             // Imported HTTP measurements may carry loss evidence. It can
             // disqualify this path without becoming the iperf3 peak.
-            !node.retransmit_pct.is_some_and(|pct| severe_rate(node, pct))
+            !node.peak_retransmit_pct().is_some_and(|pct| severe_rate(node, pct))
                 && [node.send_mbps, node.recv_mbps].into_iter()
                     .all(|rate| usable_rate(rate).is_some_and(|r| r >= NET_SLOW_REGIONAL_MBPS))
         }),
