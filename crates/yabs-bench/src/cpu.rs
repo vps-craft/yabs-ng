@@ -475,6 +475,23 @@ fn effective_cpu_capacity(eligible: usize, quota: Option<f64>) -> Option<f64> {
     })
 }
 
+fn bench_other_cpu_busy_pct(
+    cores: usize,
+    mc_complete: bool,
+    sc_psi: Option<f64>,
+    sc_other: Option<f64>,
+    mc_other: Option<f64>,
+) -> Option<f64> {
+    // SC can leave unrelated work on spare CPUs. For every N >= 2 the
+    // spare share (N - 1) / N capped at 50% is exactly 50%.
+    let sc_at_risk = sc_psi.is_some_and(|psi| psi >= 5.0)
+        || sc_other.is_some_and(|busy| busy >= 50.0);
+    if cores > 1 && mc_complete && !sc_at_risk {
+        return mc_other;
+    }
+    sc_other.into_iter().chain(mc_other).reduce(f64::max)
+}
+
 fn apply_normalized(telemetry: &mut TelemetryReport, score: &PhaseScore) {
     telemetry.cpu_score_samples.clone_from(&score.samples);
     telemetry.summary.burst_to_sustained_decay_pct = score.decay;
@@ -630,9 +647,16 @@ pub fn run_cpu_with_updates(
         },
     );
     telemetry.affinity_applied &= sc_phase.affinity;
-    telemetry.summary.bench_other_cpu_busy_pct = sc_phase.other_busy_pct.into_iter()
-        .chain(mc_phase.other_busy_pct).reduce(f64::max);
-    let Some(multi) = PhaseScore::new(&mc_phase.slices) else {
+    let multi = PhaseScore::new(&mc_phase.slices);
+    // An interrupted MC run can still score one or more complete rounds.
+    telemetry.summary.bench_other_cpu_busy_pct = bench_other_cpu_busy_pct(
+        fp.cpu.available_cpus.len(),
+        multi.is_some() && mc_phase.slices.len() == schedule.slices(),
+        single_psi.and_then(Metric::value),
+        sc_phase.other_busy_pct,
+        mc_phase.other_busy_pct,
+    );
+    let Some(multi) = multi else {
         return (result, telemetry, crate::cmd::is_aborted());
     };
     let eligible =
@@ -734,6 +758,38 @@ pub fn active_native_isa_tag() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_multicore_excludes_spare_cpu_activity_unless_sc_is_at_risk() {
+        for (cores, sc_psi, sc, mc, expected) in [
+            (4, 0.34, 12.7, 0.5, 0.5),
+            (4, 4.99, 49.99, 0.5, 0.5),
+            (4, 5.0, 12.7, 0.5, 12.7),
+            (4, 0.34, 50.0, 0.5, 50.0),
+            (2, 0.34, 50.0, 0.5, 50.0),
+            (1, 0.34, 12.7, 0.5, 12.7),
+            (4, 0.34, 12.7, 24.9, 24.9),
+            (4, 5.0, 12.7, 24.9, 24.9),
+        ] {
+            assert_eq!(
+                bench_other_cpu_busy_pct(cores, true, Some(sc_psi), Some(sc), Some(mc)),
+                Some(expected),
+                "cores={cores}, SC PSI={sc_psi}, SC={sc}, MC={mc}",
+            );
+        }
+    }
+
+    #[test]
+    fn other_busy_distinguishes_incomplete_mc_from_missing_counters() {
+        let sc = Some(12.7);
+        assert_eq!(bench_other_cpu_busy_pct(4, false, None, sc, None), sc);
+        assert_eq!(bench_other_cpu_busy_pct(4, false, None, sc, Some(0.5)), sc);
+        assert_eq!(bench_other_cpu_busy_pct(4, false, None, sc, Some(24.9)), Some(24.9));
+        assert_eq!(bench_other_cpu_busy_pct(4, true, None, sc, None), None);
+        assert_eq!(bench_other_cpu_busy_pct(4, true, Some(5.0), sc, None), sc);
+        assert_eq!(bench_other_cpu_busy_pct(4, true, None, None, Some(0.5)), Some(0.5));
+        assert_eq!(bench_other_cpu_busy_pct(0, true, None, sc, Some(0.5)), sc);
+    }
 
     #[test]
     fn vnni_provenance_preserves_the_fp32_backend() {

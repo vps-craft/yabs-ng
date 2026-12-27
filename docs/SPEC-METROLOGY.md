@@ -332,9 +332,16 @@ time in user and nice already. Subtract the process-wide change in utime
 plus stime (fields 14 and 15) from the change in active ticks, flooring at
 zero. Divide by the change in total ticks in the same USER_HZ units.
 
-`stability.bench_other_cpu_busy_pct` is the maximum valid phase percentage
-(0–100), using single-core alone if multi-core is unavailable. Omit it
-on other platforms or when no valid window exists. The estimate includes
+`stability.bench_other_cpu_busy_pct` reports a percentage (0–100). With
+multiple available CPUs and a completed multi-core (MC) run, use the MC
+window by default. During single-core (SC) testing, unrelated tasks can
+run on spare CPUs without competing with the benchmark thread. Include
+SC in the maximum only if SC PSI is ≥ 5% or other work uses ≥ 50% of
+available CPU time (the spare share capped at 50%). Missing SC PSI alone
+does not qualify. With at most one available CPU or an incomplete MC
+run, take the maximum of all valid windows, including SC alone if MC
+was skipped. Omit the field on other platforms or when no eligible
+window has valid counters. The estimate includes
 interrupt work and other activity on the selected CPUs, including tasks
 outside a container sharing those CPUs. It cannot identify individual tasks.
 

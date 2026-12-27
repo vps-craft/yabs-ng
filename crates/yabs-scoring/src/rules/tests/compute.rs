@@ -384,6 +384,31 @@ fn local_load_uses_live_work_before_one_minute_load() {
 }
 
 #[test]
+fn local_load_verdict_tracks_the_selected_phase_busy_share() {
+    for (case, cores, sc_psi, other, expected) in [
+        ("spare CPUs", 4, 0.34, 0.5, false),
+        ("SC queue pressure", 4, 5.0, 12.7, true),
+        ("high SC activity", 4, 0.34, 50.0, true),
+        ("single CPU", 1, 0.34, 12.7, true),
+        ("MC interference", 4, 0.34, 24.9, true),
+    ] {
+        let telemetry = StabilityTelemetry {
+            avg_steal_pct: Metric::Measured(0.0),
+            idle_cpu_busy_pct: Some(1.23),
+            bench_other_cpu_busy_pct: Some(other),
+            single_core_cpu_psi_pct: Some(Metric::Measured(sc_psi)),
+            multi_core_cpu_psi_pct: Some(Metric::Measured(1.81)),
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&telemetry);
+        ctx.cpu_cores = cores;
+        let verdict = evaluate_context(&ctx);
+        assert_eq!(verdict.final_title.contains("Local background load"), expected, "{case}");
+        assert_eq!(verdict.scorecard.cpu.health == HealthStatus::Watch, expected, "{case}");
+    }
+}
+
+#[test]
 fn local_busy_cannot_override_steal_or_throttling() {
     for (steal, throttle, expected) in [
         (Metric::Measured(2.99), Metric::Measured(1.99), true),
