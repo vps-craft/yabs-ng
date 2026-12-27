@@ -1,14 +1,15 @@
 const SUB_BITS: u32 = 6;
 const SUB_BUCKETS: usize = 1 << SUB_BITS; // 64 sub-buckets per power-of-2 octave (~1.5% max error)
-const MAX_OCTAVES: usize = 22; // covers up to 2^(6 + 22) us ~= 268 seconds
+const MAX_OCTAVES: usize = 32; // covers 2^38 ns (~275 s) for clat
 const NUM_BUCKETS: usize = SUB_BUCKETS + MAX_OCTAVES * SUB_BUCKETS + 1;
 
-/// 固定内存占用的对数线性延迟直方图（~11.8 KiB）：
+/// 固定内存占用的对数线性延迟直方图（~16.5 KiB）：
 /// 100% 覆盖高速 NVMe 全程百万级 I/O 尾延迟，零堆扩容抖动且支持多线程 O(1) 合并。
 #[derive(Debug, Clone)]
 pub struct LatencyHistogram {
     buckets: Vec<u64>,
     total: u64,
+    nanos: bool,
 }
 
 impl Default for LatencyHistogram {
@@ -22,17 +23,33 @@ impl LatencyHistogram {
         Self {
             buckets: vec![0u64; NUM_BUCKETS],
             total: 0,
+            nanos: false,
         }
+    }
+
+    /// fio json+ clat_ns bins have 64 subdivisions per power of two.
+    pub(crate) fn clat() -> Self {
+        Self { nanos: true, ..Self::new() }
+    }
+
+    pub(crate) fn record_ns(&mut self, ns: u64, count: u64) {
+        debug_assert!(self.nanos);
+        self.add(ns, count);
     }
 
     #[inline]
     pub fn record(&mut self, value_us: u64) {
-        let idx = value_to_bucket(value_us);
-        self.buckets[idx] += 1;
-        self.total += 1;
+        debug_assert!(!self.nanos);
+        self.add(value_us, 1);
+    }
+
+    fn add(&mut self, value: u64, count: u64) {
+        self.buckets[value_to_bucket(value)] += count;
+        self.total += count;
     }
 
     pub fn merge(&mut self, other: &Self) {
+        debug_assert_eq!(self.nanos, other.nanos);
         for (dst, &src) in self.buckets.iter_mut().zip(other.buckets.iter()) {
             *dst += src;
         }
@@ -55,10 +72,14 @@ impl LatencyHistogram {
             }
             acc += cnt;
             if acc >= target {
-                return bucket_to_us(idx);
+                return self.bucket_us(idx);
             }
         }
-        bucket_to_us(NUM_BUCKETS - 1)
+        self.bucket_us(NUM_BUCKETS - 1)
+    }
+
+    fn bucket_us(&self, idx: usize) -> f64 {
+        bucket_midpoint(idx) / if self.nanos { 1000.0 } else { 1.0 }
     }
 
     pub fn percentile_ms(&self, p: f64) -> f64 {
@@ -82,7 +103,7 @@ fn value_to_bucket(v: u64) -> usize {
 }
 
 #[inline]
-fn bucket_to_us(idx: usize) -> f64 {
+fn bucket_midpoint(idx: usize) -> f64 {
     if idx < SUB_BUCKETS {
         return idx as f64;
     }

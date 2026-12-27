@@ -437,6 +437,12 @@
         "engine": { "type": "string" },
         "engine_fallback_reason": { "type": "string" },
         "unavailable_reason": { "$ref": "#/definitions/unavailability" },
+        "fdatasync_ms": { "type": "number", "minimum": 0 },
+        "probe_sync_write_mbps": { "type": "number", "minimum": 0 },
+        "large_write_fdatasync_ms": { "type": "number", "minimum": 0 },
+        "write_burst_decay_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "host_cache_suspected": { "type": "boolean" },
+        "host_cache_signals": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
         "adaptive_profile": {
           "type": "object",
           "required": ["requested_mib", "actual_mib", "estimated_write_mbps", "estimated_read_iops", "speed_class", "adaptive_downscaled", "space_limited"],

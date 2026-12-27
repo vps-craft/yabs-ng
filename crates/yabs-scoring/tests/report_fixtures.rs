@@ -73,6 +73,37 @@ fn network_grades_distinguish_egress_quality_and_coverage() {
 }
 
 #[test]
+fn writeback_disclosure_preserves_grade_and_existing_stall_priority() {
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for probe in &mut report.disk.latency_4k {
+        probe.p99_ms = 1.0;
+    }
+    let grade = evaluate(&report).scorecard.disk.grade;
+    report.disk.host_cache_signals = Some(vec!["large write decay 45.0%".into()]);
+    report.disk.host_cache_suspected = Some(false);
+    let weak = evaluate(&report);
+    assert_eq!(weak.scorecard.disk.grade, grade);
+    assert_eq!(weak.scorecard.disk.health, HealthStatus::Pass);
+    assert!(weak.notes.iter().any(|n| n.contains("45.0%") && n.contains("unconfirmed")));
+    assert!(!weak.watches.iter().any(|n| n.contains("writeback")));
+    report.disk.host_cache_signals = Some(vec![
+        "fdatasync 80.0 ms, write 169 to 40.0 MB/s".into(), "512K write 1900 MB/s".into(),
+    ]);
+    report.disk.host_cache_suspected = Some(true);
+    let strong = evaluate(&report);
+    assert_eq!(strong.scorecard.disk.grade, grade);
+    assert_eq!(strong.scorecard.disk.health, HealthStatus::Watch);
+    assert!(strong.watches.iter().any(|w| w.contains("Host writeback") && w.contains("80.0 ms")
+        && w.contains("1900 MB/s")));
+    report.disk.latency_4k[0].p99_ms = 500.0;
+    assert_eq!(evaluate(&report).scorecard.disk.health, HealthStatus::Warn);
+    report.disk.direct_io_effective = false;
+    let buffered = evaluate(&report);
+    assert_eq!(buffered.scorecard.disk.grade, yabs_core::rating::Grade::Na);
+    assert!(!buffered.watches.iter().any(|w| w.contains("writeback")));
+}
+
+#[test]
 fn rendered_disk_verdict_rates_low_iops_tail_and_discloses_small_high_grade_footprint() {
     use yabs_core::{bench_model::DiskAdaptiveProfile, metric::Metric};
 

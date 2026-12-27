@@ -207,15 +207,56 @@ queue depth. Below 2,000 IOPS, a 4 KiB loaded P99 above 200 ms or a QD1 P99
 above 8 ms caps the grade at D. Large-block P99 above 60 ms at high queue
 depth is reported as a note.
 
-A 500 ms preparation probe samples sequential write bandwidth and 4 KiB random
-read IOPS. Explicit disk size still respects free-space limits. Preserve at
+### Comparable workloads
+
+Both paths prepare an aligned file from the same seeded incompressible pool,
+reuse that file across block sizes, and sample offsets with replacement.
+Write buffers change on every write (fio scrambling or a nonce per native
+4 KiB page). The workload uses a 50/50 random mix, with a maximum aggregate
+depth of 32 for 4K, 64K and 512K, and 4 for 1M. Async fio uses one job at
+the planned depth, matching one native ring. Synchronous fio uses depth-one
+jobs, native direct I/O uses one blocking worker per slot, and both cap
+concurrency at eight. Each row records its effective depth. YABS compatibility
+refers to the block matrix and mix. Random sequences, submission batches,
+completion polling and scheduler overhead remain engine-specific.
+
+Measure 4K and 64K first, run the independent QD1/QD4 latency probes, then
+measure 512K and 1M. A one-second ramp precedes each throughput window of at
+least two seconds if the remaining phase budget covers that ramp, outstanding
+windows, pending latency probes, and setup/cleanup reserves. Base workloads
+also protect the ring drain and fallback allowance. Short or tight windows
+skip the ramp. Native workers share a start time and exclude operations
+submitted before it. fio uses `ramp_time`. Barriers run outside timed I/O.
+
+Pool read and write completion counts before computing nearest-rank P50/P99.
+fio must supply `json+` `clat_ns.bins` with consistent sample counts.
+Summary percentiles cannot recover the pooled ranks and trigger native
+fallback. Native timing starts at submission (the ring enter call or blocking
+file operation) and ends at observed completion. Both use the same nanosecond
+histogram with 64 subdivisions per power of two, report bin midpoints and
+round to 0.01 ms. Throughput uses decimal MB/s.
+
+### Preparation and safety
+
+A supervised 500 ms preparation probe writes up to 4 MiB sequentially,
+syncs the descriptor and samples random 4 KiB direct reads. The historical
+`adaptive_profile.estimated_write_mbps` already includes the data barrier.
+`probe_sync_write_mbps` exposes the same bytes divided by write plus flush
+time, with the barrier counted once. `fdatasync_ms` times only the barrier.
+The pre-barrier rate is used to quantify slowdown. The supervisor retains
+completed rows before flushing and bounds each optional large-block flush
+to two seconds within the phase deadline. `large_write_fdatasync_ms` records
+the longest completed large-block flush. A successful guest sync cannot
+establish physical media durability.
+
+Explicit disk size still respects free-space limits. Preserve at
 least 128 MiB free and cap the test file at half the available space.
 
 | Observed capacity | Quick target | Audit target |
 | --- | ---: | ---: |
 | At least 150 MB/s and 500 IOPS | 256 MiB | 1024 MiB |
 | At least 30 MB/s and 500 IOPS | 128 MiB | 512 MiB |
-| Below either floor or unverified | 32 MiB | 128 MiB |
+| Below either floor or unverified | 4–32 MiB | 4–32 MiB |
 
 Preflight can further restrict the starting target. Slow and unverified disks
 use time-bounded native workloads. Direct preparation limits page-cache
@@ -226,6 +267,34 @@ interpretation.
 `preflight.skip_disk` records whether the disk workload was ruled out before
 execution, including when the user passes `--skip-disk`. The disk result and
 stage status record the reason and any later failure or budget exhaustion.
+
+### Writeback evidence
+
+For 512K and 1M, `write_burst_decay_pct` is the largest observed nonnegative
+percentage drop in write rate between the two halves of a steady window.
+Native uses completed writes (at least 100 writes in a window of at least
+two seconds). Async fio uses time-weighted write bandwidth logs at 100 ms
+resolution and needs at least 75% coverage per half. A missing observation
+is omitted. A flat or rising rate yields zero.
+
+Only direct I/O is eligible for a host-cache finding. The optional
+`host_cache_signals` lists observed evidence when present. Set
+`host_cache_suspected` and issue a WATCH when either condition holds.
+
+* The probe barrier takes at least 25 ms and reduces the effective rate
+  by at least half, together with a large-block write rate at least four
+  times the synced probe or a write decay of at least 30%. To avoid counting
+  a single long flush twice, the rate comparison also needs a fourfold
+  inversion against the pre-flush rate or a separate large-block barrier
+  lasting at least 25 ms.
+* A large-block write reaches at least ten times the synced probe, combined
+  with fewer than 2,000 loaded 4K IOPS and QD1 P99 over 20 ms.
+
+Isolated signals and reduced-footprint caveats remain notes. Fast storage
+with power-loss protection and high queue parallelism can sustain high
+write rates. A WATCH is an attribution hypothesis and leaves measured rows,
+the disk grade, buffered-I/O handling and the existing stall rules intact.
+All evidence fields are optional in Schema 1.4.0, suite revision 11.
 
 ## Load attribution and rating
 

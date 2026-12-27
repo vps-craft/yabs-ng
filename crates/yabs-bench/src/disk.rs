@@ -15,6 +15,7 @@ use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskBlockResult
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::reader::HotReaders;
 mod adaptive;
+mod cache;
 pub use adaptive::{probe_storage, DiskEstimate};
 use yabs_pal::storage::{is_tmpfs, DiskSpace};
 
@@ -178,19 +179,91 @@ pub fn run_disk_with_updates(
     }
     let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
     snapshot.adaptive_profile = Some(profile.clone());
+    cache::annotate(&mut snapshot, estimate);
     update(snapshot, None);
     let mut result = run_selected_engine(
         &run_cfg, workdir, slow, buffered, EngineProbes::system(),
         &mut |mut partial, limit| {
             partial.adaptive_profile = Some(profile.clone());
+            cache::annotate(&mut partial, estimate);
             update(partial, limit);
         },
     );
     result.adaptive_profile = Some(profile);
+    cache::annotate(&mut result, estimate);
     result
 }
 
-type UringRun = fn(&File, u64, (&str, usize), u64, &[u8], usize, Duration) -> uring::UringOutcome;
+#[derive(Clone, Copy)]
+pub(crate) struct Window {
+    pub duration: Duration,
+    pub ramp: Duration,
+}
+
+fn throughput_window(duration: Duration, index: usize, left: Option<Duration>) -> Window {
+    // Reserve every outstanding measured block, low-queue probes (before
+    // 512K), and setup/cleanup. Never borrow the base ring drain reserve.
+    let outstanding = duration * (4 - index as u32);
+    let probes = if index < 2 { 5 } else { 0 };
+    let floor = outstanding + Duration::from_secs(probes + 3);
+    let reserve = if index < 2 {
+        floor.max(duration + uring::MIN_DRAIN_GRACE + uring::fallback_reserve(duration))
+    } else {
+        floor
+    };
+    let ramp = if duration >= Duration::from_secs(2)
+        && left.is_none_or(|time| time >= reserve + Duration::from_secs(1)) {
+        Duration::from_secs(1)
+    } else {
+        Duration::ZERO
+    };
+    Window { duration, ramp }
+}
+
+pub(crate) fn write_decay(first: f64, second: f64) -> Option<f64> {
+    (first > 0.0 && second >= 0.0).then(|| round2(100.0 * (1.0 - second / first).max(0.0)))
+}
+
+pub(crate) fn half_decay(window: Window, first: u64, total: u64) -> Option<f64> {
+    if window.duration < Duration::from_secs(2) || total < 100 {
+        return None;
+    }
+    write_decay(first as f64, (total - first) as f64)
+}
+
+#[derive(Default)]
+struct WriteStats {
+    decay: Option<f64>,
+    flush_ms: Option<f64>,
+}
+
+impl WriteStats {
+    fn observe(&mut self, decay: Option<f64>, flush_ms: f64) {
+        self.decay = self.decay.into_iter().chain(decay).reduce(f64::max);
+        self.flush_ms = Some(self.flush_ms.unwrap_or_default().max(flush_ms));
+    }
+
+    fn apply(&self, report: &mut DiskBenchResult) {
+        report.write_burst_decay_pct = self.decay;
+        report.large_write_fdatasync_ms = self.flush_ms;
+    }
+}
+
+const LARGE_SYNC_LIMIT_MS: u64 = 2_000;
+
+// A worker supervisor bounds blocking I/O. Do not initiate another barrier
+// after cancellation or when there is no time left to report the sample.
+fn sync_ms(file: &File) -> std::io::Result<f64> {
+    if crate::cmd::is_aborted() || crate::cmd::worker_time_remaining()
+        .is_some_and(|left| left < Duration::from_millis(20)) {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    let start = Instant::now();
+    file.sync_data()?;
+    Ok(round2(start.elapsed().as_secs_f64() * 1000.0))
+}
+
+type UringRun = fn(&File, u64, (&str, usize), u64, &[u8], usize, Window) -> uring::UringOutcome;
 
 struct EngineProbes {
     #[cfg(target_os = "linux")]
@@ -257,7 +330,7 @@ fn select_fio_ioengine(fio_cmd: &str, path_str: &str) -> Option<(&'static str, b
             "--io_size=64k",
             "--direct=1",
             &file_arg,
-            "--output-format=json",
+            "--output-format=json+",
         ];
         if let Ok(out) = run_with_timeout(fio_cmd, &probe_args, Duration::from_secs(5)) {
             if out.success && parse_fio_json("4K", &out.stdout).is_some() {
@@ -276,9 +349,18 @@ fn run_fio_benchmark(
     update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> Option<DiskBenchResult> {
     let file_size_mb = cfg.file_size_mb.max(4);
-    let runtime_s = cfg.secs_per_block_size.max(2);
+    let runtime_s = cfg.secs_per_block_size.max(1);
     let path_str = test_path.to_str()?;
     let (ioengine, async_qd) = select_fio_ioengine(fio_cmd, path_str)?;
+    fs::remove_file(test_path).ok()?;
+    let mut pool = AlignedBuf::new(4 * 1024 * 1024);
+    ChaCha8Rng::new(cfg.seed, 0xD15C_0001).fill_bytes(&mut pool);
+    let file_bytes = file_size_mb.checked_mul(1024 * 1024)?;
+    let (file, direct) = create_incompressible_file(test_path, file_bytes, &pool, false).ok()?;
+    if !direct {
+        return None;
+    }
+    drop(pool);
     let tier = if async_qd {
         DiskEngineTier::FioAsync
     } else {
@@ -290,11 +372,18 @@ fn run_fio_benchmark(
     let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
     let eng_arg = format!("--ioengine={ioengine}");
 
-    let job_depth = |label| {
-        if async_qd { (throughput_qd(cfg.iodepth, label) / 2).max(1) } else { 1 }
+    let depth = |label| {
+        let total = throughput_qd(cfg.iodepth, label);
+        if async_qd { total } else { total.min(8) }
     };
-    let effective_iodepth = job_depth("4K") * 2;
+    let effective_iodepth = depth("4K");
     let mut report = DiskBenchResult {
+        fdatasync_ms: None,
+        probe_sync_write_mbps: None,
+        large_write_fdatasync_ms: None,
+        write_burst_decay_pct: None,
+        host_cache_suspected: None,
+        host_cache_signals: None,
         adaptive_profile: None,
         unavailable_reason: None,
         engine: "fio (YABS-compat, incompressible)".into(),
@@ -316,32 +405,47 @@ fn run_fio_benchmark(
     let psi_start = psi_reader.sample_psi_io_some_us();
     let wall_start = Instant::now();
 
-    for (label, bs_val) in [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")] {
-        let per_job_qd = job_depth(label);
-        let depth_arg = format!("--iodepth={per_job_qd}");
-        let bs_arg = format!("--bs={bs_val}");
-        let args = [
-            "--name=yabs_randrw",
-            &eng_arg,
-            "--rw=randrw",
-            "--rwmixread=50",
-            &bs_arg,
-            &depth_arg,
-            "--numjobs=2",
-            &size_arg,
-            &rt_arg,
-            "--time_based",
-            "--direct=1",
-            "--group_reporting",
-            "--refill_buffers",
-            "--scramble_buffers=1",
-            "--buffer_compress_percentage=0",
-            &seed_arg,
-            &file_arg,
-            "--output-format=json",
+    let mut stats = WriteStats::default();
+    let duration = Duration::from_secs(runtime_s);
+    for (index, label) in ["4K", "64K", "512K", "1M"].into_iter().enumerate() {
+        if crate::cmd::is_aborted() {
+            break;
+        }
+        if index == 2 && has_base_throughput(&report.blocks) {
+            report.latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes, limit| {
+                let mut partial = report.clone();
+                partial.latency_4k = probes.to_vec();
+                update(partial, limit);
+            });
+        }
+        let left = crate::cmd::worker_time_remaining();
+        if crate::cmd::is_aborted() || left.is_some_and(|t| t < duration) {
+            break;
+        }
+        let window = throughput_window(duration, index, left);
+        let qd = depth(label);
+        let depth_arg = format!("--iodepth={}", if async_qd { qd } else { 1 });
+        let jobs_arg = format!("--numjobs={}", if async_qd { 1 } else { qd });
+        let bs_arg = format!("--bs={}", label.to_ascii_lowercase());
+        let ramp_arg = format!("--ramp_time={}", window.ramp.as_secs());
+        let log_arg = format!("--write_bw_log={path_str}-{label}");
+        let log_path = format!("{path_str}-{label}_bw.log");
+        let mut args = vec![
+            "--name=yabs_randrw", &eng_arg, "--rw=randrw", "--rwmixread=50",
+            &bs_arg, &depth_arg, &jobs_arg, &size_arg, &rt_arg, "--time_based",
+            "--direct=1", "--group_reporting", "--allow_file_create=0",
+            "--norandommap", "--scramble_buffers=1", &seed_arg, &file_arg,
+            "--output-format=json+",
         ];
-
-        let block = run_with_timeout(fio_cmd, &args, Duration::from_secs(runtime_s + 15))
+        if !window.ramp.is_zero() {
+            args.push(&ramp_arg);
+        }
+        let log = async_qd && index >= 2 && runtime_s >= 2;
+        if log {
+            args.extend([log_arg.as_str(), "--log_avg_msec=100", "--per_job_logs=0"]);
+        }
+        let timeout = duration + window.ramp + Duration::from_secs(15);
+        let block = run_with_timeout(fio_cmd, &args, left.map_or(timeout, |t| t.min(timeout)))
             .ok()
             .filter(|out| out.success)
             .and_then(|out| parse_fio_json(label, &out.stdout));
@@ -351,24 +455,22 @@ fn run_fio_benchmark(
             }
             return None;
         };
-        block.effective_iodepth = Some(per_job_qd * 2);
+        block.effective_iodepth = Some(qd);
         block.engine_tier = Some(tier);
         block.access_pattern = Some(DiskAccessPattern::Random);
         report.blocks.push(block);
-        update(report.clone(), None);
-    }
-
-    if has_base_throughput(&report.blocks) && !crate::cmd::is_aborted() {
-        if let Ok((file, true)) = open_direct_rw(test_path) {
-            if let Ok(metadata) = file.metadata() {
-                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes, limit| {
-                    let mut partial = report.clone();
-                    partial.latency_4k = probes.to_vec();
-                    update(partial, limit);
-                });
-            }
+        // Preserve the completed observation if the supervised flush stalls.
+        update(report.clone(), (index >= 2).then_some(LARGE_SYNC_LIMIT_MS));
+        let Ok(flush) = sync_ms(&file) else { break };
+        if index >= 2 {
+            let decay = log.then(|| fs::read_to_string(log_path).ok()).flatten()
+                .and_then(|text| fio_decay(&text, duration));
+            stats.observe(decay, flush);
+            stats.apply(&mut report);
+            update(report.clone(), None);
         }
     }
+
     report.psi_io_some_pct = compute_psi_io_pct(
         psi_start,
         psi_reader.sample_psi_io_some_us(),
@@ -381,6 +483,9 @@ pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
     let start = raw_json.find('{')?;
     let val: Value = serde_json::from_str(&raw_json[start..]).ok()?;
     let job = val.get("jobs")?.as_array()?.first()?;
+    if job["error"].as_i64().is_some_and(|code| code != 0) {
+        return None;
+    }
     let read = job.get("read")?;
     let write = job.get("write")?;
 
@@ -396,17 +501,29 @@ pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
     let read_iops = read.get("iops").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let write_iops = write.get("iops").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
-    let r_p50 = extract_fio_lat_ms(read, "50.000000");
-    let w_p50 = extract_fio_lat_ms(write, "50.000000");
-    let r_p99 = extract_fio_lat_ms(read, "99.000000");
-    let w_p99 = extract_fio_lat_ms(write, "99.000000");
-
-    let p50_ms = match (r_p50, w_p50) {
-        (Some(a), Some(b)) => (a + b) / 2.0,
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => 0.0,
-    };
-    let p99_ms = r_p99.unwrap_or(0.0).max(w_p99.unwrap_or(0.0));
+    // json+ exposes the operation counts needed for exact pooled ranks.
+    // Directional percentiles alone cannot reconstruct either combined rank.
+    let mut hist = LatencyHistogram::clat();
+    for (direction, bw) in [(read, read_bw_bytes), (write, write_bw_bytes)] {
+        let clat = &direction["clat_ns"];
+        let before = hist.count();
+        if let Some(bins) = clat["bins"].as_object() {
+            for (ns, count) in bins {
+                let count = count.as_u64()?;
+                hist.count().checked_add(count)?;
+                hist.record_ns(ns.parse().ok()?, count);
+            }
+        }
+        let samples = hist.count() - before;
+        if clat["N"].as_u64().is_some_and(|n| n != samples)
+            || (samples == 0 && bw > 0.0)
+        {
+            return None;
+        }
+    }
+    if hist.count() == 0 {
+        return None;
+    }
 
     Some(DiskBlockResult {
         block_size: label.to_string(),
@@ -414,29 +531,47 @@ pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
         write_bw_mbps: round2(write_bw_bytes / 1_000_000.0),
         read_iops: round1(read_iops),
         write_iops: round1(write_iops),
-        latency_p50_ms: round2(p50_ms),
-        latency_p99_ms: round2(p99_ms),
+        latency_p50_ms: hist.percentile_ms(0.50),
+        latency_p99_ms: hist.percentile_ms(0.99),
         effective_iodepth: None,
         engine_tier: None,
         access_pattern: None,
     })
 }
 
-fn extract_fio_lat_ms(section: &Value, pct_key: &str) -> Option<f64> {
-    if let Some(ns) = section
-        .get("clat_ns")
-        .and_then(|c| c.get("percentile"))
-        .and_then(|p| p.get(pct_key))
-        .and_then(|v| v.as_f64())
-    {
-        return Some(ns / 1_000_000.0);
+#[cfg(any(target_os = "linux", test))]
+fn fio_decay(log: &str, duration: Duration) -> Option<f64> {
+    // fio timestamps each average at the end of its interval. Scheduler
+    // jitter can stretch a sample across the midpoint or delay the last bin.
+    let half = duration.as_millis() as u64 / 2;
+    let mut sums = [0.0; 2];
+    let mut covered = [0_u64; 2];
+    let mut previous = 0;
+    for line in log.lines() {
+        let mut fields = line.split(',').map(str::trim);
+        let end = fields.next()?.parse::<u64>().ok()?;
+        let rate = fields.next()?.parse::<f64>().ok()?;
+        if fields.next()? != "1" {
+            continue;
+        }
+        if !rate.is_finite() || rate < 0.0 || end > half * 2 + 50 || end <= previous {
+            return None;
+        }
+        // Leave gaps in sparse logs unobserved rather than assuming zero I/O.
+        let start = previous.max(end.saturating_sub(250));
+        for side in 0..2 {
+            let lo = start.max(side * half);
+            let hi = end.min((side + 1) * half);
+            let span = hi.saturating_sub(lo);
+            sums[side as usize] += rate * span as f64;
+            covered[side as usize] += span;
+        }
+        previous = end;
     }
-    section
-        .get("clat")
-        .and_then(|c| c.get("percentile"))
-        .and_then(|p| p.get(pct_key))
-        .and_then(|v| v.as_f64())
-        .map(|us| us / 1_000.0)
+    if half < 1000 || covered.iter().any(|n| *n < half * 3 / 4) {
+        return None;
+    }
+    write_decay(sums[0] / covered[0] as f64, sums[1] / covered[1] as f64)
 }
 
 /// Convert the delta of the kernel's cumulative I/O PSI counter to a wall-time percentage.
@@ -456,6 +591,12 @@ pub fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Durati
 
 pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     DiskBenchResult {
+        fdatasync_ms: None,
+        probe_sync_write_mbps: None,
+        large_write_fdatasync_ms: None,
+        write_burst_decay_pct: None,
+        host_cache_suspected: None,
+        host_cache_signals: None,
         adaptive_profile: None,
         unavailable_reason: None,
         engine: "unavailable".into(),
@@ -526,8 +667,9 @@ fn run_native_disk_benchmark(
 
     let mut blocks = Vec::new();
     let mut latency_4k = Vec::new();
+    let mut stats = WriteStats::default();
 
-    for &(label, bs) in specs {
+    for (index, &(label, bs)) in specs.iter().enumerate() {
         if crate::cmd::is_aborted() {
             break;
         }
@@ -535,7 +677,7 @@ fn run_native_disk_benchmark(
         if direct_effective && label == "512K" && has_base_throughput(&blocks) {
             latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes, limit| {
                 update(native_report(file_size_mb, direct_effective, blocks.clone(), probes.to_vec(),
-                    engine_fallback_reason.clone(), Metric::default()), limit);
+                    engine_fallback_reason.clone(), Metric::default(), &stats), limit);
             });
             if crate::cmd::is_aborted() {
                 break;
@@ -561,18 +703,19 @@ fn run_native_disk_benchmark(
                 2500
             };
             update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
-                engine_fallback_reason.clone(), Metric::default()), Some(limit));
+                engine_fallback_reason.clone(), Metric::default(), &stats), Some(limit));
         }
+        let remaining = crate::cmd::worker_time_remaining();
+        if remaining.is_some_and(|time| time < dur) {
+            break;
+        }
+        let window = throughput_window(dur, index, remaining);
+        let mut completed = None;
         if let Some(run) = run_uring {
             match run(
-                &file, file_bytes, (label, bs), cfg.seed, &pool, qd, dur,
+                &file, file_bytes, (label, bs), cfg.seed, &pool, qd, window,
             ) {
-                uring::UringOutcome::Completed(res) => {
-                    blocks.push(res);
-                    update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
-                        engine_fallback_reason.clone(), Metric::default()), None);
-                    continue;
-                }
+                uring::UringOutcome::Completed(res, decay) => completed = Some((res, decay)),
                 uring::UringOutcome::Failed(reason) => {
                     run_uring = None;
                     engine_fallback_reason = Some(reason.to_string());
@@ -607,18 +750,27 @@ fn run_native_disk_benchmark(
             }
         }
 
-        if let Some((res, _)) = run_mt_mixed_random_rw(
-            &file,
-            file_bytes,
-            (label, bs),
-            cfg.seed,
-            &pool,
-            qd.clamp(1, 8),
-            dur,
-        ) {
-            blocks.push(res);
+        let Some((res, decay)) = completed.or_else(|| {
+            let left = crate::cmd::worker_time_remaining();
+            if crate::cmd::is_aborted() || left.is_some_and(|time| time < dur) {
+                return None;
+            }
+            run_mt_mixed_random_rw(
+                &file, file_bytes, (label, bs), cfg.seed, &pool, qd.clamp(1, 8),
+                throughput_window(dur, index, left),
+            ).map(|(block, _, decay)| (block, decay))
+        }) else { continue };
+        blocks.push(res);
+        // Publish before the barrier, even on slow disks where it may stall.
+        update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+            engine_fallback_reason.clone(), Metric::default(), &stats), (!base).then_some(LARGE_SYNC_LIMIT_MS));
+        let Ok(flush) = sync_ms(&file) else { break };
+        if !base {
+            if direct_effective {
+                stats.observe(decay, flush);
+            }
             update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
-                engine_fallback_reason.clone(), Metric::default()), None);
+                engine_fallback_reason.clone(), Metric::default(), &stats), None);
         }
     }
 
@@ -627,11 +779,11 @@ fn run_native_disk_benchmark(
         psi_reader.sample_psi_io_some_us(),
         wall_start.elapsed(),
     );
-    native_report(file_size_mb, direct_effective, blocks, latency_4k, engine_fallback_reason, psi_io_pct)
+    native_report(file_size_mb, direct_effective, blocks, latency_4k, engine_fallback_reason, psi_io_pct, &stats)
 }
 
 fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBlockResult>,
-    latency_4k: Vec<DiskLatencyProbe>, engine_fallback_reason: Option<String>, psi_io_pct: Metric<f64>,
+    latency_4k: Vec<DiskLatencyProbe>, engine_fallback_reason: Option<String>, psi_io_pct: Metric<f64>, stats: &WriteStats,
 ) -> DiskBenchResult {
     let four_k = blocks.iter().find(|block| block.block_size == "4K");
     let effective_iodepth = four_k
@@ -646,6 +798,12 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         .then(|| "no disk throughput workloads completed".into());
 
     let mut report = DiskBenchResult {
+        fdatasync_ms: None,
+        probe_sync_write_mbps: None,
+        large_write_fdatasync_ms: None,
+        write_burst_decay_pct: None,
+        host_cache_suspected: None,
+        host_cache_signals: None,
         adaptive_profile: None,
         unavailable_reason: None,
         engine: if direct_effective {
@@ -666,6 +824,7 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         blocks,
         latency_4k,
     };
+    stats.apply(&mut report);
     report.engine = report.result_engine().into();
     report
 }
@@ -692,7 +851,9 @@ fn measure_low_queue_latency(
         crate::cmd::worker_time_remaining,
         |iodepth| warm_low_queue(file, bytes, seed ^ iodepth as u64).is_ok(),
         |iodepth, duration| {
-            run_mt_mixed_random_rw(file, bytes, ("4K", ALIGNMENT), seed, &pool, iodepth, duration)
+            run_mt_mixed_random_rw(file, bytes, ("4K", ALIGNMENT), seed, &pool, iodepth,
+                Window { duration, ramp: Duration::ZERO })
+                .and_then(|(block, count, _)| sync_ms(file).ok().map(|_| (block, count)))
         },
         checkpoint,
     )
@@ -898,8 +1059,8 @@ fn run_mt_mixed_random_rw(
     seed: u64,
     pool: &[u8],
     threads: usize,
-    duration: Duration,
-) -> Option<(DiskBlockResult, u64)> {
+    window: Window,
+) -> Option<(DiskBlockResult, u64, Option<f64>)> {
     let (label, bs) = workload;
     let num_blocks = file_bytes / bs as u64;
     if num_blocks == 0 {
@@ -925,13 +1086,15 @@ fn run_mt_mixed_random_rw(
                 }
 
                 let mut rng = ChaCha8Rng::new(seed, 0xD15C_2000 ^ (bs as u64) ^ ((tid as u64) << 24));
-                let mut hist = LatencyHistogram::new();
+                let mut hist = LatencyHistogram::clat();
+                let mut early_writes = 0;
                 let mut reads = 0u64;
                 let mut writes = 0u64;
 
                 bar.wait();
-                let start = *epoch.get_or_init(Instant::now);
-                let deadline = start + duration;
+                let start = *epoch.get_or_init(Instant::now) + window.ramp;
+                let midpoint = start + window.duration / 2;
+                let deadline = start + window.duration;
 
                 while Instant::now() < deadline && !crate::cmd::is_aborted() {
                     let r = rng.next_u64();
@@ -939,6 +1102,9 @@ fn run_mt_mixed_random_rw(
                     let offset = blk_idx * bs as u64;
                     let is_read = (r & 1) == 0;
 
+                    if !is_read {
+                        scramble_pages(&mut io_buf, r);
+                    }
                     let op_t0 = Instant::now();
                     let ok = if is_read {
                         read_exact_at(file, &mut io_buf, offset).is_ok()
@@ -948,14 +1114,19 @@ fn run_mt_mixed_random_rw(
                     if !ok {
                         return None;
                     }
-                    hist.record(op_t0.elapsed().as_micros() as u64);
+                    if op_t0 < start {
+                        continue;
+                    }
+                    let completed = Instant::now();
+                    hist.record_ns((completed - op_t0).as_nanos() as u64, 1);
                     if is_read {
                         reads += 1;
                     } else {
                         writes += 1;
+                        early_writes += u64::from(completed < midpoint);
                     }
                 }
-                Some((reads, writes, hist, start.elapsed()))
+                Some((reads, writes, early_writes, hist, start.elapsed()))
             }));
         }
         handles
@@ -964,13 +1135,14 @@ fn run_mt_mixed_random_rw(
             .collect()
     });
 
-    file.sync_data().ok()?;
+    let mut early = 0;
     let mut elapsed = Duration::ZERO;
     let mut total_reads = 0u64;
     let mut total_writes = 0u64;
-    let mut merged_hist = LatencyHistogram::new();
+    let mut merged_hist = LatencyHistogram::clat();
     for worker in per_thread {
-        let (r, w, h, duration) = worker?;
+        let (r, w, first, h, duration) = worker?;
+        early += first;
         elapsed = elapsed.max(duration);
         total_reads += r;
         total_writes += w;
@@ -998,7 +1170,16 @@ fn run_mt_mixed_random_rw(
             access_pattern: Some(DiskAccessPattern::Random),
         },
         total_reads + total_writes,
+        half_decay(window, early, total_writes),
     ))
+}
+
+// Change every page before a write, including buffers recycled from reads.
+// This keeps the hot path comparable to fio scramble_buffers.
+pub(crate) fn scramble_pages(buffer: &mut [u8], nonce: u64) {
+    for (i, page) in buffer.as_chunks_mut::<ALIGNMENT>().0.iter_mut().enumerate() {
+        page[..8].copy_from_slice(&nonce.wrapping_add(i as u64).to_ne_bytes());
+    }
 }
 
 fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
@@ -1097,7 +1278,7 @@ mod tests {
                 engine_tier: Some(DiskEngineTier::NativeMt),
                 access_pattern: Some(DiskAccessPattern::Random),
             }).to_vec(),
-            Vec::new(), None, Metric::default(),
+            Vec::new(), None, Metric::default(), &WriteStats::default(),
         );
         for (initial, after_warmup, warmed) in [
             (2, 2, true), // too short to attempt warmup
@@ -1143,7 +1324,7 @@ mod tests {
             access_pattern: Some(DiskAccessPattern::Random),
         };
         let report = native_report(32, true, vec![template.clone()], vec![],
-            Some("io_uring did not finish draining requests".into()), Metric::default());
+            Some("io_uring did not finish draining requests".into()), Metric::default(), &WriteStats::default());
         assert!(report.engine.starts_with("native-direct-mt"));
         assert_eq!(report.engine_tier, DiskEngineTier::NativeMt);
         assert!(report.engine_fallback_reason.is_some());
@@ -1151,7 +1332,7 @@ mod tests {
         let mut uring = template.clone();
         uring.block_size = "4K".into();
         uring.engine_tier = Some(DiskEngineTier::NativeUring);
-        let report = native_report(32, true, vec![uring, template], vec![], None, Metric::default());
+        let report = native_report(32, true, vec![uring, template], vec![], None, Metric::default(), &WriteStats::default());
         assert!(report.engine.starts_with("native mixed engines"));
         assert_eq!(report.engine_tier, DiskEngineTier::NativeUring);
     }
@@ -1172,10 +1353,10 @@ mod tests {
             }
         }).unwrap();
         assert_eq!(attempts, [true, false]);
-        let (block, _) = run_mt_mixed_random_rw(
-            &file, pool.len() as u64, ("4K", ALIGNMENT), 7, &pool, 1, Duration::from_millis(40),
+        let (block, _, _) = run_mt_mixed_random_rw(
+            &file, pool.len() as u64, ("4K", ALIGNMENT), 7, &pool, 1, Window { duration: Duration::from_millis(40), ramp: Duration::ZERO },
         ).unwrap();
-        let report = native_report(4, direct, vec![block], Vec::new(), None, Metric::default());
+        let report = native_report(4, direct, vec![block], Vec::new(), None, Metric::default(), &WriteStats::default());
         assert!(report.engine.starts_with("native-buffered-mt"));
         assert!(report.direct_io_requested);
         assert!(!report.direct_io_effective);
@@ -1189,12 +1370,14 @@ mod tests {
             "read": {
               "bw_bytes": 142400000,
               "iops": 36400.5,
-              "clat_ns": { "percentile": { "50.000000": 420000, "99.000000": 1820000 } }
+              "clat_ns": { "N": 100, "bins": {"420000":50,"440000":47,"1820000":3},
+                "percentile": { "50.000000": 420000, "99.000000": 1820000 } }
             },
             "write": {
               "bw_bytes": 138100000,
               "iops": 35300.2,
-              "clat_ns": { "percentile": { "50.000000": 460000, "99.000000": 1650000 } }
+              "clat_ns": { "N": 100, "bins": {"440000":10,"460000":88,"1650000":2},
+                "percentile": { "50.000000": 460000, "99.000000": 1650000 } }
             }
           }]
         }"#;
@@ -1202,7 +1385,59 @@ mod tests {
         assert_eq!(blk.read_bw_mbps, 142.4);
         assert_eq!(blk.write_bw_mbps, 138.1);
         assert_eq!(blk.latency_p50_ms, 0.44);
-        assert_eq!(blk.latency_p99_ms, 1.82);
+        // The 1,820,000 ns sample falls in the bin centered at 1,826,816 ns.
+        assert_eq!(blk.latency_p99_ms, 1.83);
+    }
+
+    #[test]
+    fn fio_and_native_pool_asymmetric_clat_by_operation_count() {
+        for (reads, writes) in [(50, 50), (1, 99), (99, 1)] {
+            let mut job = serde_json::json!({"jobs": [{
+                "read": {"bw": 1, "clat_ns": {"bins": {"10027008": reads}, "N": reads}},
+                "write": {"bw": 1, "clat_ns": {"bins": {"99840": writes}, "N": writes}}
+            }]});
+            let block = parse_fio_json("4K", &job.to_string()).unwrap();
+            let mut native = LatencyHistogram::clat();
+            native.record_ns(10_000_000, reads);
+            let mut fast = LatencyHistogram::clat();
+            fast.record_ns(100_000, writes);
+            native.merge(&fast);
+            assert_eq!(block.latency_p50_ms, native.percentile_ms(0.50));
+            assert_eq!(block.latency_p99_ms, native.percentile_ms(0.99));
+            assert_eq!(block.latency_p50_ms, if reads > 50 { 10.03 } else { 0.1 });
+            assert_eq!(block.latency_p99_ms, if reads > 1 { 10.03 } else { 0.1 });
+            job["jobs"][0]["write"]["clat_ns"]["N"] = 123.into();
+            assert!(parse_fio_json("4K", &job.to_string()).is_none());
+            job["jobs"][0]["write"]["clat_ns"] = serde_json::json!({"percentile":{"99.000000":99840}});
+            assert!(parse_fio_json("4K", &job.to_string()).is_none());
+        }
+    }
+
+    #[test]
+    fn throughput_ramp_preserves_measurement_and_fallback_reserves() {
+        let seconds = Duration::from_secs;
+        for index in 0..4 {
+            assert_eq!(throughput_window(seconds(2), index, Some(seconds(25))).ramp, seconds(1));
+            assert_eq!(throughput_window(seconds(1), index, None).ramp, Duration::ZERO);
+            assert_eq!(throughput_window(seconds(2), index, Some(seconds(5))).ramp, Duration::ZERO);
+        }
+        assert_eq!(throughput_window(seconds(2), 0, Some(seconds(16))).ramp, Duration::ZERO);
+    }
+
+    #[test]
+    fn decay_uses_only_complete_steady_write_samples() {
+        let window = Window { duration: Duration::from_secs(2), ramp: Duration::from_secs(1) };
+        assert_eq!(half_decay(window, 200, 300), Some(50.0));
+        assert_eq!(half_decay(window, 100, 300), Some(0.0));
+        assert_eq!(half_decay(window, 60, 90), None);
+        let mut log = String::new();
+        for end in (100..=2000).step_by(100) {
+            if end == 1200 { continue; }
+            let rate = if end <= 1000 { 200 } else { 100 };
+            log.push_str(&format!("{end}, 700, 0, 0\n{end}, {rate}, 1, 0\n"));
+        }
+        assert_eq!(fio_decay(&log, window.duration), Some(50.0));
+        assert_eq!(fio_decay(&log, Duration::from_secs(4)), None);
     }
 
     #[test]
@@ -1314,7 +1549,7 @@ mod tests {
             explicit_size: false,
             audit: true,
             max_size_mib: None,
-            estimate: Some(DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0) }),
+            estimate: Some(DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0), ..Default::default() }),
             iodepth: 16,
             secs_per_block_size: 2,
             force_native: false,

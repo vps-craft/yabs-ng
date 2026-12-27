@@ -16,6 +16,8 @@ const SLOW_MAX_FILE_MIB: u64 = 32;
 pub struct DiskEstimate {
     pub write_mbps: Option<f64>,
     pub read_iops: Option<f64>,
+    pub fdatasync_ms: Option<f64>,
+    pub buffered_write_mbps: Option<f64>,
 }
 
 pub(super) fn select_profile(
@@ -96,16 +98,29 @@ fn do_probe(
     let started = now();
     let write_cutoff = started + Duration::from_millis(300);
     let mut bytes = 0_u64;
+    let mut written = started;
     for _ in 0..64 {
-        if is_aborted() || (bytes > 0 && now() >= write_cutoff) {
+        if is_aborted() || written >= write_cutoff {
             break;
         }
+        // Keep pages distinct without charging random buffer generation to the probe.
+        super::scramble_pages(&mut buf, bytes);
         file.write_all(&buf)?;
         bytes += buf.len() as u64;
+        written = now();
+    }
+    // DiskProbe is an isolated worker with a 500 ms outer deadline. Reuse
+    // its existing barrier rather than adding another blocking call.
+    if bytes == 0 || is_aborted() || crate::cmd::worker_time_remaining()
+        .is_some_and(|left| left < Duration::from_millis(10)) {
+        return Ok(DiskEstimate::default());
     }
     file.sync_data()?;
-    let write_mbps =
-        (bytes > 0).then(|| bytes as f64 / (now() - started).as_secs_f64().max(1e-6) / 1e6);
+    let synced = now();
+    if is_aborted() {
+        return Ok(DiskEstimate::default());
+    }
+    let mut estimate = write_estimate(bytes, written - started, synced - written);
     drop(file);
     let (_, direct, (reads, elapsed)) = retry_buffered_io(path, open(path)?, |reader, direct| {
         // Neither a slow sync nor a rejected direct read consumes this attempt's window.
@@ -122,10 +137,19 @@ fn do_probe(
     // Cache hits cannot size a physical-disk workload.
     let read_iops = (direct && reads > 0)
         .then(|| reads as f64 / elapsed.as_secs_f64().max(1e-6));
-    Ok(DiskEstimate {
-        write_mbps,
-        read_iops,
-    })
+    estimate.read_iops = read_iops;
+    Ok(estimate)
+}
+
+fn write_estimate(bytes: u64, writes: Duration, flush: Duration) -> DiskEstimate {
+    let rate = |elapsed: Duration| bytes as f64 / elapsed.as_secs_f64().max(1e-6) / 1e6;
+    DiskEstimate {
+        // The historical sizing rate already includes sync_data.
+        write_mbps: Some(rate(writes + flush)),
+        buffered_write_mbps: Some(rate(writes)),
+        fdatasync_ms: Some(flush.as_secs_f64() * 1000.0),
+        read_iops: None,
+    }
 }
 
 #[cfg(test)]
@@ -133,10 +157,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn probe_counts_the_data_barrier_exactly_once() {
+        let estimate = write_estimate(4_000_000, Duration::from_millis(10), Duration::from_millis(90));
+        assert_eq!(estimate.buffered_write_mbps, Some(400.0));
+        assert_eq!(estimate.fdatasync_ms, Some(90.0));
+        assert_eq!(estimate.write_mbps, Some(40.0));
+    }
+
+    #[test]
     fn slow_disk_and_storage_limits_have_separate_causes() {
         let slow = DiskEstimate {
             write_mbps: Some(10.0),
             read_iops: Some(200.0),
+            ..Default::default()
         };
         let profile = select_profile(slow, 256, false, false, 4096);
         assert_eq!(profile.actual_mib, 32);
@@ -149,7 +182,7 @@ mod tests {
 
     #[test]
     fn kvm_1t_slow_full_prefill_fits_in_four_seconds_at_the_observed_rate() {
-        let estimate = DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0) };
+        let estimate = DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0), ..Default::default() };
         let full = select_profile(estimate, 256, false, true, 4096);
         let quick = select_profile(estimate, 256, false, false, 4096);
         assert_eq!(full.speed_class, "slow");

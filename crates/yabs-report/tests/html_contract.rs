@@ -69,6 +69,32 @@ fn skipped_disk_and_unavailable_steal_keep_their_headings_compact() {
 }
 
 #[test]
+fn disk_barriers_and_cache_evidence_fit_narrow_and_wide_audits() {
+    let mut report = linux_report();
+    report.disk.fdatasync_ms = Some(80.0);
+    report.disk.probe_sync_write_mbps = Some(40.0);
+    report.disk.large_write_fdatasync_ms = Some(153.25);
+    report.disk.write_burst_decay_pct = Some(45.0);
+    report.disk.host_cache_suspected = Some(true);
+    report.disk.host_cache_signals = Some(vec!["large write decay 45.0%".into()]);
+    for output in audit_formats(&report) {
+        for item in ["fdatasync 80.00 ms", "Synced 40.0 MB/s", "Large sync 153.25 ms",
+            "Write decay 45.0%", "Host cache suspected"] {
+            assert!(output.contains(item), "{item}");
+        }
+    }
+    for width in [50, 88] {
+        let output = render_terminal_with_options(&report, &[], RenderOptions {
+            view: TerminalView::Audit, width, ..RenderOptions::plain_default()
+        });
+        assert!(output.contains("Host cache suspected"));
+        for line in output.lines() {
+            assert!(yabs_report::style::visible_width(line) <= width, "{line}");
+        }
+    }
+}
+
+#[test]
 fn html_reports_disk_totals_and_observed_network_family() {
     let mut report = linux_report();
     let first = &mut report.disk.blocks[0];

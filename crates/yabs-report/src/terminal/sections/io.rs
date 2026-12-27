@@ -84,6 +84,10 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             ];
             write_kv_segments(out, width, compact, st, "Disk sizing", &estimates, sep);
         }
+        let evidence = crate::format::disk_write_evidence(&report.disk);
+        if !evidence.is_empty() {
+            write_kv_segments(out, width, compact, st, "Write evidence", &evidence, sep);
+        }
         let latency = report
             .disk
             .latency_4k

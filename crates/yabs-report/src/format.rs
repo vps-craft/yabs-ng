@@ -5,6 +5,28 @@ use yabs_core::bench_model::{
 };
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{CpuInfo, SystemFingerprint};
+pub(crate) fn disk_write_evidence(disk: &DiskBenchResult) -> Vec<String> {
+    let mut items = Vec::new();
+    if let Some(ms) = disk.fdatasync_ms {
+        items.push(format!("fdatasync {ms:.2} ms"));
+    }
+    if let Some(rate) = disk.probe_sync_write_mbps {
+        items.push(format!("Synced {rate:.1} MB/s"));
+    }
+    if let Some(ms) = disk.large_write_fdatasync_ms {
+        items.push(format!("Large sync {ms:.2} ms"));
+    }
+    if let Some(pct) = disk.write_burst_decay_pct {
+        items.push(format!("Write decay {pct:.1}%"));
+    }
+    if disk.host_cache_suspected == Some(true) {
+        items.push("Host cache suspected".into());
+    } else if disk.host_cache_signals.as_ref().is_some_and(|s| !s.is_empty()) {
+        items.push("Host cache unconfirmed".into());
+    }
+    items
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;

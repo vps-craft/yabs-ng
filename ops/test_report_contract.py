@@ -35,6 +35,27 @@ class WriterContractTest(unittest.TestCase):
                 self.assertFalse(validator.is_valid(self.report))
                 parent[key] = original
 
+    def test_disk_write_evidence_is_optional_bounded_and_declared(self):
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        disk = self.report["disk"]
+        disk.update(fdatasync_ms=80.0, probe_sync_write_mbps=40.0,
+                    large_write_fdatasync_ms=111.5, write_burst_decay_pct=45.0,
+                    host_cache_suspected=True, host_cache_signals=["large write decay 45.0%"])
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        for key, invalid in [
+            ("fdatasync_ms", -1), ("probe_sync_write_mbps", -1),
+            ("large_write_fdatasync_ms", -1), ("write_burst_decay_pct", 101),
+            ("write_burst_decay_pct", -1), ("host_cache_suspected", 1),
+            ("host_cache_signals", []), ("host_cache_signals", [""]),
+        ]:
+            with self.subTest(key=key, invalid=invalid):
+                original = disk[key]
+                disk[key] = invalid
+                self.assertFalse(validator.is_valid(self.report))
+                disk[key] = original
+
     def test_parity_observations_are_optional_and_declared(self):
         report = read_json(ROOT / "crates/yabs-core/tests/compat_fixtures/v092-http-no-iperf.json")
         validator = Draft7Validator(self.schema)
