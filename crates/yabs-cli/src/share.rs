@@ -138,9 +138,10 @@ fn redacted_copy(
     }));
     sensitive.extend(report.network.nodes.iter().flat_map(|node| {
         [
-            (custom_net_manifest || non_public_ip(&node.host)).then_some(&node.host),
-            custom_net_manifest.then_some(&node.region),
-            custom_net_manifest.then_some(&node.provider),
+            (custom_net_manifest || non_public_ip(&node.host)).then_some(node.host.as_str()),
+            // Match the labels as rendered by NetworkNodeProbe::iperf3_path.
+            custom_net_manifest.then_some(node.region.trim()),
+            custom_net_manifest.then_some(node.provider.trim()),
         ]
         .into_iter()
         .flatten()
@@ -543,6 +544,40 @@ mod tests {
         let json = body.to_string();
         assert!(json.contains("15.5%"));
         assert!(!json.contains("Internal-Zone") && !json.contains("Private-Carrier"));
+    }
+
+    #[test]
+    fn custom_directional_findings_are_redacted_in_both_shared_views() {
+        let mut report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        report.network.iperf3_used = true;
+        for (direction, pct) in [("send", 22.4), ("recv", 18.2), ("send", 2.5), ("recv", 0.2)] {
+            report.network.nodes = vec![NetworkNodeProbe {
+                region: " Internal-Zone ".into(), provider: " Private-Carrier ".into(),
+                host: "private.test".into(), engine: Some("iperf3".into()), reachable: true,
+                status: "ok".into(), send_mbps: Some(500.0), recv_mbps: Some(500.0),
+                send_retransmit_pct: (direction == "send").then_some(pct),
+                recv_retransmit_pct: (direction == "recv").then_some(pct),
+                retransmit_pct: Some(pct), retransmit_scope: Some("steady_state".into()),
+                omit_secs: Some(1), startup_send_retransmits: Some(50000),
+                ..Default::default()
+            }];
+            report.verdict = yabs_scoring::evaluate(&report);
+            let local = serde_json::to_string(&report.verdict).unwrap();
+            assert!(local.contains(&format!("({direction}) on Internal-Zone (Private-Carrier)")));
+            let shared = redacted_copy(report.clone(), &[], true).unwrap();
+            for view in [TerminalView::Audit, TerminalView::Simple] {
+                let options = RenderOptions { view, width: 50, ..RenderOptions::plain_default() };
+                let payload = prepare_payload(&shared, options).unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_reader(GzDecoder::new(payload.as_slice())).unwrap();
+                let json = body.to_string();
+                assert!(json.contains("steady-state") && json.contains(&format!("({direction})")));
+                for secret in ["Internal-Zone", "Private-Carrier", "private.test"] {
+                    assert!(!json.contains(secret), "{secret}");
+                }
+            }
+        }
     }
 
     #[test]

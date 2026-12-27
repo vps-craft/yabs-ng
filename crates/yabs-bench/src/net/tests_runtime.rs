@@ -688,15 +688,35 @@ fn regional_iperf_cases(
     std::fs::write(&program, r#"#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
 reverse=no
+omit=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -p) shift; port=$1 ;;
         -R) reverse=yes ;;
+        -O) shift; omit=$1 ;;
     esac
     shift
 done
 printf '%s\n' "$port" >> "$0.calls"
 case "$(cat "$0.$port"):$reverse" in
+    legacy:*)
+        if [ "$omit" != 0 ]; then
+            echo "iperf3: unrecognized option '-O'" >&2
+            exit 1
+        fi
+        echo '{"end":{"sum_sent":{"bits_per_second":420000000,"retransmits":7}}}' ;;
+    reverse-legacy:yes)
+        if [ "$omit" != 0 ]; then
+            echo '{"error":"server does not support --omit"}'
+            exit 1
+        fi
+        echo '{"end":{"sum_sent":{"bytes":144800,"bits_per_second":9000000,"retransmits":25}}}' ;;
+    steady:no|reverse-legacy:no)
+        [ "$omit" = 1 ] || exit 2
+        echo '{"intervals":[{"sum":{"omitted":true,"retransmits":30000}},{"sum":{"seconds":2,"bytes":100000000,"retransmits":0}}],"end":{"sum_sent":{"retransmits":30000}}}' ;;
+    steady:yes)
+        [ "$omit" = 1 ] || exit 2
+        echo '{"end":{"sum_sent":{"bytes":144800,"bits_per_second":9000000,"retransmits":25},"sum_received":{"bits_per_second":8000000}}}' ;;
     stale:no) printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":420000000,"bytes":146000,"retransmits":35}}}' ;;
     stale:yes) printf '%s\n' '{"error":"server is busy"}'; exit 1 ;;
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
@@ -751,6 +771,46 @@ esac
 }
 
 #[test]
+fn unsupported_omit_retries_once_and_keeps_the_same_port_and_deadline() {
+    let (report, ports, calls, elapsed) = regional_iperf_case(&[&["legacy"]], MIRROR_CAP);
+    assert_eq!(calls, [ports[0]; 3]);
+    assert!(elapsed < MIRROR_CAP);
+    let node = &report.nodes[0];
+    assert_eq!(node.status, "ok");
+    assert_eq!(node.retransmit_scope.as_deref(), Some("full_window"));
+    assert_eq!(node.omit_secs, Some(0));
+    assert_eq!(node.retransmits, Some(14));
+    assert_eq!(node.startup_send_retransmits, None);
+}
+
+#[test]
+fn reverse_only_omit_rejection_labels_the_peak_full_window() {
+    let (report, ports, calls, _) = regional_iperf_case(&[&["reverse-legacy"]], MIRROR_CAP);
+    assert_eq!(calls, [ports[0]; 3]);
+    let node = &report.nodes[0];
+    assert_eq!(node.status, "ok");
+    assert_eq!(node.startup_send_retransmits, Some(30000));
+    assert_eq!(node.retransmit_direction(), Some("recv"));
+    assert_eq!(node.retransmit_scope.as_deref(), Some("full_window"));
+    assert_eq!(node.omit_secs, Some(0));
+    assert_eq!(node.retransmit_pct, Some(20.0));
+}
+
+#[test]
+fn iperf_preserves_both_rates_and_excludes_startup_from_compatibility_fields() {
+    let (report, ports, calls, _) = regional_iperf_case(&[&["steady"]], MIRROR_CAP);
+    assert_eq!(calls, [ports[0]; 2]);
+    let node = &report.nodes[0];
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(400.0), Some(8.0)));
+    assert_eq!(node.retransmit_scope.as_deref(), Some("steady_state"));
+    assert_eq!(node.omit_secs, Some(1));
+    assert_eq!(node.startup_send_retransmits, Some(30000));
+    assert_eq!((node.send_retransmits, node.recv_retransmits), (Some(0), Some(25)));
+    assert_eq!((node.send_retransmit_pct, node.recv_retransmit_pct), (Some(0.0), Some(20.0)));
+    assert_eq!((node.retransmits, node.retransmit_pct), (Some(25), Some(20.0)));
+}
+
+#[test]
 fn regional_iperf_retries_busy_ports_in_manifest_order_and_stops_on_success() {
     let (report, ports, calls, _) =
         regional_iperf_case(&[&["busy", "ok"], &["ok"]], Duration::from_secs(20));
@@ -798,7 +858,7 @@ fn successful_port_or_mirror_does_not_inherit_partial_retransmissions() {
     let partial = &report.nodes[0];
     assert_eq!(partial.status, "partial");
     assert_eq!(partial.send_retransmits, Some(35));
-    assert_eq!(partial.retransmit_pct, Some(35.0));
+    assert_eq!(partial.retransmit_pct, Some(3500.0 / 136.0));
 }
 
 #[test]

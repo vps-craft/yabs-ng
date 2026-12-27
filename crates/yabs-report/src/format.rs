@@ -376,6 +376,17 @@ pub fn format_retransmits(retr: Option<u64>) -> String {
     }
 }
 
+pub(crate) fn net_retransmits(node: &NetworkNodeProbe) -> String {
+    let compact = |count| match count {
+        Some(n @ 1_000..=9_999) => format!("{:.1}k", n as f64 / 1_000.0),
+        other => format_retransmits(other),
+    };
+    match (node.send_retransmits, node.recv_retransmits) {
+        (None, None) => format_retransmits(node.retransmits),
+        (send, recv) => format!("{}/{}", compact(send), compact(recv)),
+    }
+}
+
 pub fn short_hash(hash: &str) -> String {
     if hash.len() > 16 {
         format!("{}...{}", &hash[..8], &hash[hash.len() - 4..])

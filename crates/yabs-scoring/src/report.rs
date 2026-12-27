@@ -1,10 +1,34 @@
-use crate::rules::{evaluate_context, HttpOnlyCoverage, MemoryUngraded, RatingContext};
+use crate::rules::{evaluate_context, HttpOnlyCoverage, MemoryUngraded, RatingContext, SevereRate};
 use crate::thresholds::NET_SLOW_REGIONAL_MBPS;
 use yabs_core::bench_model::{
     MemoryRegion, NetworkIpFamily, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1,
 };
 use yabs_core::model::HypervisorKind;
 use yabs_core::rating::Verdict;
+
+fn severe_rate(node: &NetworkNodeProbe) -> Option<SevereRate<'_>> {
+    use crate::thresholds::{NET_RETR_HEALTHY_MBPS, NET_RETR_WARN_PCT, NET_RETR_WATCH_PCT};
+
+    let healthy = |mbps: Option<f64>| mbps.is_some_and(|v| v.is_finite() && v >= NET_RETR_HEALTHY_MBPS);
+    let check = |pct: f64, direction, healthy_throughput: bool| {
+        (pct >= NET_RETR_WARN_PCT || (pct >= NET_RETR_WATCH_PCT && !healthy_throughput))
+            .then_some(SevereRate { node, pct, direction, healthy_throughput })
+    };
+    // Legacy aggregates have no direction. Keep their conservative path-wide test.
+    if node.retransmit_direction().is_none() {
+        return check(node.peak_retransmit_pct()?, None, healthy(node.send_mbps) && healthy(node.recv_mbps));
+    }
+
+    // Match the peak tie-break (send first), but only among directions warranting WARN.
+    [
+        ("recv", node.recv_retransmit_pct, node.recv_mbps),
+        ("send", node.send_retransmit_pct, node.send_mbps),
+    ].into_iter()
+        .filter_map(|(direction, rate, mbps)| {
+            check(rate.filter(|v| v.is_finite())?, Some(direction), healthy(mbps))
+        })
+        .max_by(|a, b| a.pct.total_cmp(&b.pct))
+}
 
 /// Score a saved or live report using only its recorded measurement inputs.
 pub fn evaluate(report: &ReportV1) -> Verdict {
@@ -35,20 +59,13 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .filter(|(_, p99)| p99.is_finite())
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let net_max_retransmits = net_res.nodes.iter()
-        .filter(|node| node.retransmit_pct.is_none())
+        .filter(|node| node.peak_retransmit_pct().is_none())
         .filter_map(|node| node.retransmits).max();
-    let severe_rate = |node: &NetworkNodeProbe, pct: f64| {
-        use crate::thresholds::{NET_RETR_HEALTHY_MBPS, NET_RETR_WARN_PCT, NET_RETR_WATCH_PCT};
-        let impaired = [node.send_mbps, node.recv_mbps].into_iter()
-            .any(|rate| rate.is_none_or(|mbps| mbps < NET_RETR_HEALTHY_MBPS));
-        pct >= NET_RETR_WARN_PCT || (pct >= NET_RETR_WATCH_PCT && impaired)
-    };
-    // A slower or incomplete path can warrant WARN even when another path
-    // has the largest percentage. Keep both observations tied to their nodes.
+    // The peak and the most severe observation may differ even on one node.
     let net_retransmission = net_res.peak_retransmission().map(|peak| {
         let congestion = net_res.iperf3_rates()
-            .filter(|(node, pct)| severe_rate(node, *pct))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
+            .filter_map(|(node, _)| severe_rate(node))
+            .max_by(|a, b| a.pct.total_cmp(&b.pct));
         crate::rules::Retransmission { peak, congestion }
     });
     // The built-in HTTP chain precedes the regional probes. A successful backup
@@ -238,7 +255,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_has_bidirectional_50m: tested().any(|node| {
             // Imported HTTP measurements may carry loss evidence. It can
             // disqualify this path without becoming the iperf3 peak.
-            !node.retransmit_pct.is_some_and(|pct| severe_rate(node, pct))
+            severe_rate(node).is_none()
                 && [node.send_mbps, node.recv_mbps].into_iter()
                     .all(|rate| usable_rate(rate).is_some_and(|r| r >= NET_SLOW_REGIONAL_MBPS))
         }),

@@ -1,6 +1,6 @@
 use crate::format::{
     disk_fallback_note, disk_random_mix, format_iops, format_lat_ms, format_metric,
-    format_net_mbps, format_retransmits, net_ip_label, net_note, net_region, net_status,
+    format_net_mbps, net_retransmits, net_ip_label, net_note, net_region, net_status,
     show_network_throughput,
 };
 use crate::terminal::primitives::{
@@ -247,7 +247,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                         .rtt_ms
                         .map(|v| format!("{v:.1} ms"))
                         .unwrap_or_else(|| "--".to_string());
-                    let retr_raw = format_retransmits(n.retransmits);
+                    let retr_raw = net_retransmits(n);
                     let retr = match n.retransmits {
                         Some(v) if v >= 15_000 => st.bold_red(&retr_raw),
                         Some(v) if v >= 2_000 => st.yellow(&retr_raw),
@@ -278,12 +278,18 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                     ("IP", Align::Left, 2),
                     ("Send", Align::Right, 8),
                     ("Recv", Align::Right, 8),
-                    ("Retr", Align::Right, 4),
+                    ("Retr(S/R)", Align::Right, 9),
                     ("RTT", Align::Right, 8),
                     ("Status", Align::Left, 6),
                 ];
             if !render_table_if_fits(out, st, &columns, &rows, width) {
                 render_net_compact_cards(out, width, st, true, &report.network.nodes);
+            }
+        }
+        for node in &report.network.nodes {
+            if let Some(count) = node.startup_send_retransmits.filter(|&count| count > 0) {
+                let text = format!("{} send retransmits excluded on {}", count, node.iperf3_path());
+                write_kv_plain(out, width, compact, st, "Startup", &text, |s| st.dim(s));
             }
         }
     } else {

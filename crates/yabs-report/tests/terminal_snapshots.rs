@@ -1604,7 +1604,7 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     assert!(table.lines().any(|line| line.ends_with("partial") && line.contains("failed")));
     assert!(table.lines().any(|line| line.contains("US-West") && line.rsplit('│').next().unwrap().trim() == "failed"));
     let header = table.lines().find(|line| line.trim_start().starts_with("Region")).unwrap();
-    assert!(header.split('│').map(str::trim).eq(["Region", "Provider", "IP", "Send", "Recv", "Retr", "RTT", "Status"]));
+    assert!(header.split('│').map(str::trim).eq(["Region", "Provider", "IP", "Send", "Recv", "Retr(S/R)", "RTT", "Status"]));
     assert_snapshot("full_hybrid_network_88.txt", table);
     report.network.note = Some(
         "iperf3 failover: 2 regional pool(s) probed backups; 4 busy port retries".into(),

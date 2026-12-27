@@ -115,13 +115,13 @@ Seeded Deterministic Suite)
 Dual-Stack)
   EU-West · Clouvider [--] [partial]
     Send N/A (failed) · Recv 672 Mbps
-    Retr 2138 · RTT 8.5 ms
+    Retr(S/R) --/2.1k · RTT 8.5 ms
   US-East · Leaseweb [--] [ok]
     Send 717 Mbps · Recv 335 Mbps
-    Retr 57.8k · RTT 78.5 ms
+    Retr(S/R) 30.0k/27.8k · RTT 78.5 ms
   AP-East · Leaseweb [--] [ok]
     Send 323 Mbps · Recv 20 Mbps
-    Retr 8978 · RTT 191.2 ms
+    Retr(S/R) 4.5k/4.5k · RTT 191.2 ms
 
 ▸ FINAL VERDICT
 ──────────────────────────────────────────────────

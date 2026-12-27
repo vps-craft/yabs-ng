@@ -297,7 +297,7 @@ fn hybrid_reports_keep_protocols_and_aligned_columns_when_all_iperf_nodes_fail()
             let rows: Vec<_> = table.lines().filter(|line| line.contains('│')).collect();
             assert_eq!(rows.len(), 7);
             let headers: Vec<_> = rows[0].split('│').map(str::trim).collect();
-            assert_eq!(headers, ["Region", "Provider", "IP", "Send", "Recv", "Retr", "RTT", "Status"]);
+            assert_eq!(headers, ["Region", "Provider", "IP", "Send", "Recv", "Retr(S/R)", "RTT", "Status"]);
             assert!(table.contains('┼'));
             assert!(rows.iter().all(|line| yabs_report::style::visible_width(line) <= 88));
             assert!(rows.iter().any(|line| line.contains("EU-West") && line.rsplit('│').next().unwrap().trim() == "failed"));
@@ -306,6 +306,45 @@ fn hybrid_reports_keep_protocols_and_aligned_columns_when_all_iperf_nodes_fail()
         assert!(html.contains("Net-Hybrid") && html.contains("<td>failed</td>"));
         assert!(!html.contains("transfer failed"));
         assert!(html.contains("<th class=\"num\">Send</th>"));
+    }
+}
+
+#[test]
+fn retransmit_pairs_and_legacy_counts_survive_all_layouts() {
+    let mut report = linux_report();
+    for (send, recv, total, expected) in [
+        (Some(0), Some(0), Some(0), "0/0"),
+        (Some(1200), Some(45), Some(1245), "1.2k/45"),
+        (Some(14), None, Some(14), "14/--"),
+        (None, Some(8), Some(8), "--/8"),
+        (None, None, Some(321), "321"),
+        (None, None, None, "--"),
+    ] {
+        report.network = NetworkBenchResult {
+            nodes: vec![NetworkNodeProbe {
+                engine: Some("iperf3".into()), reachable: true, status: "ok".into(),
+                region: "EU-West".into(), provider: "Test".into(), send_mbps: Some(200.),
+                recv_mbps: Some(300.), send_retransmits: send, recv_retransmits: recv,
+                retransmits: total, startup_send_retransmits: Some(12345),
+                ..Default::default()
+            }],
+            iperf3_used: true, ..Default::default()
+        };
+        for output in audit_formats(&report) {
+            assert!(output.contains("Retr(S/R)") && output.contains(expected));
+        }
+        for width in [50, 88] {
+            for view in [TerminalView::Simple, TerminalView::Audit] {
+                let out = render_terminal_with_options(&report, &[], RenderOptions {
+                    width, view, ..RenderOptions::plain_default()
+                });
+                assert!(out.contains("Retr(S/R)") && out.contains(expected), "{out}");
+                assert!(out.lines().all(|line| yabs_report::style::visible_width(line) <= width));
+                if view == TerminalView::Audit {
+                    assert!(out.contains("12345 send retransmits"));
+                }
+            }
+        }
     }
 }
 

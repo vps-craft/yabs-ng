@@ -643,13 +643,23 @@ pub struct NetworkNodeProbe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recv_failure: Option<NetworkTransferFailure>,
     pub retransmits: Option<u64>,
-    /// Higher of the two directional estimates, in retransmits per 100 data segments.
+    /// Peak directional percentage. Older reports used only data segments as the denominator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retransmit_pct: Option<f64>,
     #[serde(default)]
     pub send_retransmits: Option<u64>,
     #[serde(default)]
     pub recv_retransmits: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_retransmit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recv_retransmit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_send_retransmits: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retransmit_scope: Option<String>,
     pub failover_used: bool,
     /// Candidate iperf3 mirrors actually probed for this result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -687,6 +697,46 @@ impl From<std::net::IpAddr> for NetworkIpFamily {
 }
 
 impl NetworkNodeProbe {
+    pub fn peak_retransmit_pct(&self) -> Option<f64> {
+        [self.send_retransmit_pct, self.recv_retransmit_pct, self.retransmit_pct]
+            .into_iter().flatten().filter(|v| v.is_finite() && *v >= 0.0).reduce(f64::max)
+    }
+
+    /// Never infer a direction from counts in legacy reports.
+    pub fn retransmit_direction(&self) -> Option<&'static str> {
+        let peak = self.peak_retransmit_pct()?;
+        if self.send_retransmit_pct == Some(peak) {
+            Some("send")
+        } else if self.recv_retransmit_pct == Some(peak) {
+            Some("recv")
+        } else {
+            None
+        }
+    }
+
+    pub fn retransmission_finding(&self, pct: f64, peak: bool) -> String {
+        self.retransmission_finding_for(pct, peak, self.retransmit_direction())
+    }
+
+    pub fn retransmission_finding_for(&self, pct: f64, peak: bool, direction: Option<&str>) -> String {
+        // The report records the window of the node peak only. The other
+        // direction may have had a different budget or a legacy retry.
+        let scope = match self.retransmit_scope.as_deref() {
+            _ if direction != self.retransmit_direction() => "",
+            Some("steady_state") => "steady-state ",
+            Some("full_window") => "full-window ",
+            _ => "",
+        };
+        let direction = match direction {
+            Some("send") => " (send)",
+            Some("recv") => " (recv)",
+            _ => "",
+        };
+        let rate = if peak { format!("peak {scope}TCP retransmission rate {pct:.3}%") }
+            else { format!("{scope}TCP retransmission rate {pct:.1}%") };
+        format!("Estimated {rate}{direction} on {}", self.iperf3_path())
+    }
+
     pub fn iperf3_path(&self) -> String {
         let region = self.region.trim();
         let provider = self.provider.trim();
@@ -832,10 +882,7 @@ impl NetworkBenchResult {
     pub fn iperf3_rates(&self) -> impl Iterator<Item = (&NetworkNodeProbe, f64)> {
         self.nodes.iter()
             .filter(|node| node.reachable && node.engine.as_deref() == Some("iperf3"))
-            .filter_map(|node| {
-                let pct = node.retransmit_pct?;
-                (pct.is_finite() && pct >= 0.0).then_some((node, pct))
-            })
+            .filter_map(|node| Some((node, node.peak_retransmit_pct()?)))
     }
 
     pub fn peak_retransmission(&self) -> Option<(&NetworkNodeProbe, f64)> {

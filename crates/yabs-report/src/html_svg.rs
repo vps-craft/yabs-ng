@@ -557,7 +557,7 @@ fn render_net_html(report: &ReportV1) -> String {
     let throughput = show_network_throughput(&report.network);
     let mut s = if throughput {
         String::from(
-            "<table><thead><tr><th>Region</th><th>Provider</th><th>IP</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
+            "<table><thead><tr><th>Region</th><th>Provider</th><th>IP</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr(S/R)</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
         )
     } else {
         String::from(
@@ -570,10 +570,7 @@ fn render_net_html(report: &ReportV1) -> String {
             .map(|v| format!("{v:.1} ms"))
             .unwrap_or_else(|| "--".to_string());
         if throughput {
-            let retr = n
-                .retransmits
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "--".to_string());
+            let retr = crate::format::net_retransmits(n);
             let _ = write!(
                 s,
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",

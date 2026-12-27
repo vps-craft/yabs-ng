@@ -75,9 +75,16 @@ pub struct RatingContext<'a> {
     pub net_total_nodes: usize,
 }
 
+pub struct SevereRate<'a> {
+    pub node: &'a NetworkNodeProbe,
+    pub pct: f64,
+    pub direction: Option<&'static str>,
+    pub healthy_throughput: bool,
+}
+
 pub struct Retransmission<'a> {
     pub peak: (&'a NetworkNodeProbe, f64),
-    pub congestion: Option<(&'a NetworkNodeProbe, f64)>,
+    pub congestion: Option<SevereRate<'a>>,
 }
 
 impl Retransmission<'_> {

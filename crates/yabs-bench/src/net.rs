@@ -575,6 +575,7 @@ pub fn build_iperf3_args<'a>(
 struct IperfFailure {
     detail: Iperf3FailureDetail,
     kind: NodeFailure,
+    omit_rejected: bool,
 }
 
 impl IperfFailure {
@@ -587,14 +588,25 @@ impl IperfFailure {
             Dns | NoRoute | Connect => NodeFailure::NodeUnreachable,
             Reset | Control | Client => NodeFailure::Failed,
         };
-        Self { detail, kind }
+        Self { detail, kind, omit_rejected: false }
     }
+}
+
+fn rejects_omit(message: &str) -> bool {
+    message.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        (line.contains("-O") || line.contains("'O'") || line.ends_with("-- O") || lower.contains("omit"))
+            && ["unrecognized", "unknown", "invalid", "illegal", "unsupported",
+                "not supported", "does not support", "not recognized", "reject"]
+                .iter().any(|word| lower.contains(word))
+    })
 }
 
 fn run_iperf3_single(
     iperf3_cmd: &str,
     peer: SocketAddr,
     secs: u64,
+    omit_secs: u64,
     reverse: bool,
     timeout: Duration,
 ) -> Result<IperfTransfer, IperfFailure> {
@@ -606,19 +618,24 @@ fn run_iperf3_single(
     };
     let port_s = peer.port().to_string();
     let secs_s = secs.to_string();
-    let args = build_iperf3_args(&host, &port_s, &secs_s, reverse, peer.is_ipv6());
+    let mut args = build_iperf3_args(&host, &port_s, &secs_s, reverse, peer.is_ipv6());
+    let omit = omit_secs.to_string();
+    if omit_secs > 0 {
+        args.extend(["-O", &omit]);
+    }
 
     let out = run_with_timeout(iperf3_cmd, &args, timeout)
         .map_err(|_| IperfFailure::new(Iperf3FailureDetail::Client))?;
     if out.timed_out {
         return Err(IperfFailure::new(Iperf3FailureDetail::Timeout));
     }
-    match parse_transfer(&out.stdout, secs) {
+    match parse_transfer(&out.stdout, secs, omit_secs, reverse, peer.is_ipv6()) {
         Ok(result) if out.success => Ok(result),
         result => {
             // Prefer a JSON error. A specific stderr cause can refine a
             // generic error such as "unable to receive control message".
-            let json_detail = result.err().as_deref().and_then(classify_iperf_error);
+            let error = result.err();
+            let json_detail = error.as_deref().and_then(classify_iperf_error);
             let detail = json_detail.filter(|&detail| detail != Iperf3FailureDetail::Control)
                 .or_else(|| classify_iperf_error(&out.stderr))
                 .or(json_detail)
@@ -626,7 +643,11 @@ fn run_iperf3_single(
                     if out.stdout.contains('{') { None } else { classify_iperf_error(&out.stdout) }
                 })
                 .unwrap_or(Iperf3FailureDetail::Client);
-            Err(IperfFailure::new(detail))
+            let mut failure = IperfFailure::new(detail);
+            failure.omit_rejected = omit_secs > 0 && (rejects_omit(&out.stderr)
+                || error.as_deref().is_some_and(rejects_omit)
+                || (!out.stdout.contains('{') && rejects_omit(&out.stdout)));
+            Err(failure)
         }
     }
 }
@@ -660,7 +681,7 @@ fn classify_iperf_error(message: &str) -> Option<Iperf3FailureDetail> {
 
 /// 纯函数解析 `iperf3 -J` JSON 输出，返回 (Mbps, retransmits)
 pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
-    parse_transfer(raw_json, 0).map(|t| (t.mbps, t.retransmits))
+    parse_transfer(raw_json, 0, 0, false, false).map(|t| (t.mbps, t.retransmits))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -668,9 +689,39 @@ struct IperfTransfer {
     mbps: f64,
     retransmits: Option<u64>,
     retransmit_pct: Option<f64>,
+    startup_send_retransmits: Option<u64>,
+    omit_secs: u64,
 }
 
-fn parse_transfer(raw_json: &str, planned_secs: u64) -> Result<IperfTransfer, String> {
+struct SenderWindow {
+    bytes: f64,
+    seconds: f64,
+    retransmits: Option<u64>,
+    startup: Option<u64>,
+}
+
+fn sender_window(intervals: &Value) -> Option<SenderWindow> {
+    let mut window = SenderWindow { bytes: 0.0, seconds: 0.0, retransmits: Some(0), startup: None };
+    let mut startup = Some(0_u64);
+    for interval in intervals.as_array()? {
+        let sum = &interval["sum"];
+        let count = sum["retransmits"].as_u64();
+        if sum["omitted"] == true {
+            startup = startup.zip(count).map(|(a, b)| a.saturating_add(b));
+            window.startup = startup;
+        } else {
+            window.bytes += sum["bytes"].as_f64()?;
+            window.seconds += sum["seconds"].as_f64()?;
+            // Missing counters must not turn into a reported zero or a partial sum.
+            window.retransmits = window.retransmits.zip(count).map(|(a, b)| a.saturating_add(b));
+        }
+    }
+    (window.seconds > 0.0).then_some(window)
+}
+
+fn parse_transfer(
+    raw_json: &str, planned_secs: u64, omit_secs: u64, reverse: bool, ipv6: bool,
+) -> Result<IperfTransfer, String> {
     let start = raw_json
         .find('{')
         .ok_or_else(|| "no JSON payload".to_string())?;
@@ -678,43 +729,45 @@ fn parse_transfer(raw_json: &str, planned_secs: u64) -> Result<IperfTransfer, St
     if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
         return Err(err.to_string());
     }
-    let end = val
-        .get("end")
-        .ok_or_else(|| "missing end block".to_string())?;
-    let bps = end
-        .get("sum_received")
-        .and_then(|s| s.get("bits_per_second"))
-        .and_then(|v| v.as_f64())
+    let positive = |v: &Value| v.as_f64().filter(|n| *n > 0.0);
+    // Old clients can include omitted retransmits in the final sum. Reverse
+    // intervals describe the local receiver, so only trust the remote sender.
+    let window = if reverse { None } else { sender_window(&val["intervals"]) };
+    // Only the receiver confirms delivery. A short send window can still
+    // have bytes queued in the local socket or in flight at the cutoff.
+    let sent = &val["end"]["sum_sent"];
+    let received = &val["end"]["sum_received"];
+    let sender = positive(&sent["bits_per_second"]);
+    let bps = positive(&received["bits_per_second"])
         .or_else(|| {
-            end.get("sum_sent")
-                .and_then(|s| s.get("bits_per_second"))
-                .and_then(|v| v.as_f64())
+            window.as_ref()
+                .map(|w| w.bytes * 8.0 / w.seconds)
+                .filter(|rate| rate.is_finite() && *rate > 0.0)
         })
+        .or(sender)
         .ok_or_else(|| "missing bits_per_second".to_string())?;
 
-    if bps <= 0.0 {
-        return Err("zero throughput".to_string());
-    }
-
-    let retr = end
-        .get("sum_sent")
-        .and_then(|s| s.get("retransmits"))
-        .and_then(|v| v.as_u64());
-
-    // Each -R run has its own sender. Never divide its retransmits by the
-    // forward byte count. Older iperf3 versions omit bytes or measured seconds.
-    let sent = &end["sum_sent"];
-    let positive = |v: &Value| v.as_f64().filter(|n| *n > 0.0);
-    let bytes = positive(&sent["bytes"]).unwrap_or_else(|| {
-        let seconds = positive(&sent["seconds"])
-            .or_else(|| positive(&end["sum_received"]["seconds"]))
-            .unwrap_or(planned_secs as f64);
-        positive(&sent["bits_per_second"]).unwrap_or(bps) * seconds / 8.0
+    // Keep the segment estimate in the same sender window as its counters.
+    let (bytes, retr, startup) = if let Some(w) = window {
+        (w.bytes, w.retransmits, w.startup)
+    } else {
+        let bytes = positive(&sent["bytes"]).unwrap_or_else(|| {
+            let seconds = positive(&sent["seconds"]).or_else(|| positive(&received["seconds"]))
+                .unwrap_or(planned_secs as f64);
+            sender.unwrap_or(bps) * seconds / 8.0
+        });
+        (bytes, sent["retransmits"].as_u64(), None)
+    };
+    let mss = positive(&val["start"]["tcp_mss_default"]).unwrap_or(if ipv6 { 1428.0 } else { 1448.0 });
+    let retransmit_pct = retr.filter(|_| bytes.is_finite() && bytes > 0.0).map(|count| {
+        let goodput = (bytes / mss).ceil().max(1.0);
+        // Even a u64-sized counter must round to a value below 100%.
+        (100.0 * count as f64 / (goodput + count as f64)).min(100.0_f64.next_down())
     });
-    let mss = positive(&val["start"]["tcp_mss_default"]).unwrap_or(1460.0);
-    let retransmit_pct = retr.filter(|_| bytes.is_finite() && bytes > 0.0)
-        .map(|count| 100.0 * count as f64 / (bytes / mss).ceil().max(1.0));
-    Ok(IperfTransfer { mbps: bps / 1_000_000.0, retransmits: retr, retransmit_pct })
+    Ok(IperfTransfer {
+        mbps: bps / 1_000_000.0, retransmits: retr, retransmit_pct,
+        startup_send_retransmits: startup, omit_secs,
+    })
 }
 
 #[cfg(test)]
@@ -865,16 +918,108 @@ mod tests {
         let measured = r#"{"start":{"tcp_mss_default":1400},"end":{"sum_sent":{
             "bytes":140000000,"bits_per_second":800000000,"seconds":4,"retransmits":10000},
             "sum_received":{"bits_per_second":377000000}}}"#;
-        let t = parse_transfer(measured, 3).unwrap();
+        let t = parse_transfer(measured, 3, 1, true, false).unwrap();
         assert_eq!(t.mbps, 377.0);
-        assert_eq!(t.retransmit_pct, Some(10.0));
+        assert_eq!(t.retransmit_pct, Some(1_000_000.0 / 110_000.0));
         let legacy = r#"{"end":{"sum_sent":{"bits_per_second":584000000,"retransmits":10000}}}"#;
-        assert_eq!(parse_transfer(legacy, 2).unwrap().retransmit_pct, Some(10.0));
+        assert_eq!(parse_transfer(legacy, 2, 0, false, false).unwrap().retransmit_pct, Some(1_000_000.0 / 110_829.0));
         let timed = legacy.replace("584000000", "584000000,\"seconds\":4");
-        assert_eq!(parse_transfer(&timed, 2).unwrap().retransmit_pct, Some(5.0));
-        assert_eq!(parse_transfer(legacy, 0).unwrap().retransmit_pct, None);
+        assert_eq!(parse_transfer(&timed, 2, 0, false, false).unwrap().retransmit_pct, Some(1_000_000.0 / 211_658.0));
+        assert_eq!(parse_transfer(legacy, 0, 0, false, false).unwrap().retransmit_pct, None);
         let missing = r#"{"end":{"sum_received":{"bits_per_second":584000000}}}"#;
-        assert_eq!(parse_transfer(missing, 2).unwrap().retransmit_pct, None);
+        assert_eq!(parse_transfer(missing, 2, 0, true, false).unwrap().retransmit_pct, None);
+    }
+
+    #[test]
+    fn only_explicit_omit_rejections_allow_legacy_retry() {
+        for error in ["unknown option -O", "illegal option -- O", "invalid option -- 'O'",
+                      "server does not support --omit"] {
+            assert!(rejects_omit(error));
+        }
+        for error in ["server busy", "timeout", "invalid option -R", "unknown error"] {
+            assert!(!rejects_omit(error));
+        }
+    }
+
+    #[test]
+    fn steady_sender_ignores_startup_even_when_the_summary_includes_it() {
+        let mut data = serde_json::json!({
+            "intervals": [
+                {"sum":{"omitted":true,"bytes":900000000,"seconds":1,"retransmits":70000}},
+                {"sum":{"omitted":true,"bytes":800000000,"seconds":1,"retransmits":23456}},
+                {"sum":{"omitted":false,"bytes":100000000,"seconds":1,"retransmits":0}},
+                {"sum":{"bytes":50000000,"seconds":0.5,"retransmits":0}}
+            ],
+            "end":{"sum_sent":{"bits_per_second":200000000,"bytes":1200000000,"retransmits":93456},
+                   "sum_received":{"bits_per_second":190000000}}
+        });
+        let parse = |data: &Value| parse_transfer(&data.to_string(), 2, 2, false, false).unwrap();
+        let t = parse(&data);
+        assert_eq!(t.mbps, 190.0);
+        assert_eq!(t.startup_send_retransmits, Some(93456));
+        assert_eq!((t.retransmits, t.retransmit_pct), (Some(0), Some(0.0)));
+        data["intervals"][2]["sum"]["retransmits"] = 40000.into();
+        data["intervals"][3]["sum"]["retransmits"] = 10.into();
+        let t = parse(&data);
+        assert_eq!(t.retransmits, Some(40010));
+        assert!(t.retransmit_pct.unwrap() > 20.0);
+        let segments = (150_000_000.0_f64 / 1448.0).ceil();
+        assert_eq!(t.retransmit_pct, Some(100.0 * 40010.0 / (segments + 40010.0)));
+        let mut fallback = data.clone();
+        fallback["end"].as_object_mut().unwrap().remove("sum_received");
+        for receiver in [None, Some(0), Some(-1)] {
+            if let Some(bps) = receiver {
+                fallback["end"]["sum_received"] = serde_json::json!({"bits_per_second": bps});
+            }
+            let steady = parse(&fallback);
+            assert_eq!(steady.mbps, 800.0);
+            assert_eq!(steady.retransmit_pct, t.retransmit_pct);
+            assert_eq!(steady.startup_send_retransmits, Some(93456));
+            let reverse = parse_transfer(&fallback.to_string(), 2, 2, true, false).unwrap();
+            assert_eq!(reverse.mbps, 200.0);
+        }
+        data["intervals"][2]["sum"]["retransmits"] = Value::Null;
+        assert_eq!(parse(&data).retransmits, None);
+        data["end"]["sum_sent"]["retransmits"] = Value::Null;
+        let reverse = parse_transfer(&data.to_string(), 2, 2, true, false).unwrap();
+        assert_eq!(reverse.mbps, 190.0);
+        assert_eq!((reverse.retransmits, reverse.retransmit_pct, reverse.startup_send_retransmits),
+                   (None, None, None));
+    }
+
+    #[test]
+    fn unusable_sender_windows_fall_back_to_end_summaries() {
+        for intervals in [
+            serde_json::json!([{"sum":{"omitted":true,"seconds":1,"bytes":9000000,"retransmits":90}}]),
+            serde_json::json!([{"sum":{"seconds":0,"bytes":5000000,"retransmits":50}}]),
+        ] {
+            assert!(sender_window(&intervals).is_none());
+            let mut data = serde_json::json!({
+                "intervals": intervals,
+                "end":{"sum_sent":{"bits_per_second":9000000,"bytes":144800,"retransmits":25}}
+            });
+            let parse = |v: &Value| parse_transfer(&v.to_string(), 3, 1, false, false).unwrap();
+            let sender = parse(&data);
+            assert_eq!(sender.mbps, 9.0);
+            assert_eq!((sender.retransmits, sender.retransmit_pct), (Some(25), Some(20.0)));
+            data["end"]["sum_received"] = serde_json::json!({"bits_per_second":7000000});
+            let receiver = parse(&data);
+            assert_eq!(receiver.mbps, 7.0);
+            assert_eq!(receiver.retransmit_pct, sender.retransmit_pct);
+        }
+    }
+
+    #[test]
+    fn sender_segment_share_uses_family_mss_and_stays_below_one_hundred() {
+        let raw = r#"{"intervals":[],"end":{"sum_sent":{"bytes":1448,"bits_per_second":8000,"retransmits":2}}}"#;
+        let rate = |v: &str, v6| parse_transfer(v, 2, 0, false, v6).unwrap().retransmit_pct.unwrap();
+        assert_eq!(rate(raw, false), 200.0 / 3.0);
+        assert_eq!(rate(raw, true), 50.0);
+        assert_eq!(rate(&raw.replace("1448", "1428"), true), 200.0 / 3.0);
+        assert_eq!(rate(&raw.replace("1448", "1429"), true), 50.0);
+        assert_eq!(rate(&raw.replace("1448", "1449"), false), 50.0);
+        let extreme = raw.replace(":2}", &format!(":{}}}", u64::MAX));
+        assert!((99.0..100.0).contains(&rate(&extreme, true)));
     }
 
     #[test]

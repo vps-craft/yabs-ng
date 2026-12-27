@@ -211,6 +211,22 @@ class WriterContractTest(unittest.TestCase):
         cpu["kernels"] = cpu["kernels"][:6]
         self.assertFalse(validator.is_valid(report))
 
+    def test_directional_retransmission_metadata(self):
+        node = dict(region="EU", provider="Test", host="example.test", port=5201,
+                    reachable=True, engine="iperf3", status="ok", send_retransmit_pct=0,
+                    recv_retransmit_pct=22.4, retransmit_pct=22.4, omit_secs=2,
+                    startup_send_retransmits=50000, retransmit_scope="steady_state")
+        self.report["network"]["nodes"] = [node]
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        for key, invalid in [("omit_secs", 3), ("retransmit_scope", "unknown"),
+                             ("send_retransmit_pct", -1), ("recv_retransmit_pct", 100),
+                             ("startup_send_retransmits", -1)]:
+            with self.subTest(key=key):
+                self.report["network"]["nodes"] = [dict(node, **{key: invalid})]
+                self.assertFalse(validator.is_valid(self.report))
+
     def test_iperf_mirror_metadata_is_optional_and_declared(self):
         node = {
             "region": "EU-West", "provider": "Mock", "host": "example.test", "port": 5202,

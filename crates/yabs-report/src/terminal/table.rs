@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_retransmits, net_direction, net_ip_label, net_region, net_status};
+use crate::format::{format_bw_mbps, format_iops, format_lat_ms, net_retransmits, net_direction, net_ip_label, net_region, net_status};
 use crate::style::{visible_width, Styler};
 use crate::terminal::primitives::{color_net_status, format_subscore_badge, wrap_ansi_text};
 use yabs_core::bench_model::{DiskBlockResult, NetworkNodeProbe};
@@ -218,7 +218,7 @@ pub(crate) fn render_net_compact_cards(
             .map(|v| format!("{v:.1} ms"))
             .unwrap_or_else(|| "--".to_string());
         if iperf3_used {
-            let retr_raw = format_retransmits(n.retransmits);
+            let retr_raw = net_retransmits(n);
             let retr = match n.retransmits {
                 Some(v) if v >= 15_000 => st.bold_red(&retr_raw),
                 Some(v) if v >= 2_000 => st.yellow(&retr_raw),
@@ -230,7 +230,7 @@ pub(crate) fn render_net_compact_cards(
                 st.dim("·"),
                 st.cyan(&net_direction(n, n.recv_mbps, n.recv_failure))
             );
-            let meta = format!("Retr {retr} {} RTT {rtt}", st.dim("·"));
+            let meta = format!("Retr(S/R) {retr} {} RTT {rtt}", st.dim("·"));
             for body in [bw, meta] {
                 for wrapped in wrap_ansi_text(&body, avail, avail) {
                     let _ = writeln!(out, "    {wrapped}");
