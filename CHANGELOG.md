@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.16.0
+
+报告沿用 Schema 1.4.0，套件修订号保持为 11。网络节点新增 5 个可选 JSON 字段，保留原有的 `retransmits` 和 `retransmit_pct`。
+
+### 网络稳态测量
+
+- 将 `iperf3 -O` 预热计入原有网络时间预算。RTT 低于 100 ms 时优先预热 1 秒，RTT 达到 100 ms 且能保留至少 3 秒稳态测量时预热 2 秒。时间紧张时逐级缩短或取消预热。旧镜像明确拒绝 `-O` 时，若剩余时间充足，自动取消预热重试一次。`omit_secs` 和 `retransmit_scope` 记录峰值方向的预热时长和测量窗口。
+- Send 和 Recv 吞吐均优先采用接收端实收速率 `end.sum_received.bits_per_second`，避免短测量窗内缓冲区和在途数据抬高结果。Send 从 `intervals[]` 的非预热区间累计发送字节和重传次数，将预热期重传单列为 `startup_send_retransmits`，避免旧版 iperf3 将其误计入稳态汇总。
+
+### 双向重传与告警
+
+- `send_retransmit_pct` 和 `recv_retransmit_pct` 分别报告两个方向的重传率。按总发送段数估算重传占比 `retransmits / (ceil(bytes / MSS) + retransmits)`，结果低于 100%。缺少实测 MSS 时，IPv4 按 1448 字节、IPv6 按 1428 字节估算。
+- Simple、Audit、Markdown 和 HTML 通过 `Retr(S/R)` 并列显示发送和接收重传次数。Verdict 按触发方向的吞吐量判断可能原因，高吞吐时提示限速或激进拥塞控制，低吞吐时提示拥塞或丢包。仅预热期出现重传突刺不触发告警，也不降低 NET 评级。分享报告和终端视图时同步脱敏自定义节点的区域与提供商名称。
+
 ## v0.15.1
 
 - 修复抢占型 KVM 上 `prefault_dram` 误撤回透明大页（THP）请求的问题。Linux 改用线程 CPU 时间（`CLOCK_THREAD_CPUTIME_ID`）判断单页首触卡顿，并按工作集大小设置独立的累计墙钟预算，避免宿主机短暂抢占导致后续映射从 2 MiB 大页退化为 4 KiB 小页、DRAM 延迟虚高。
