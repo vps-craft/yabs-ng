@@ -507,6 +507,10 @@ fn render_disk_html(report: &ReportV1) -> String {
     if let Some(mix) = disk_random_mix(&report.disk) {
         let _ = write!(s, "<p>Profile · {mix}</p>");
     }
+    let evidence = crate::format::disk_write_evidence(&report.disk, None);
+    if !evidence.is_empty() {
+        let _ = write!(s, "<p>Write evidence · {}</p>", escape_html(&evidence.join(" · ")));
+    }
     if let Some(idle) = report.disk.idle_io_psi_pct {
         let baseline = format_metric(idle, true, |pct| format!("{pct:.1}%"));
         let during = format_metric(report.disk.psi_io_some_pct, true, |pct| format!("{pct:.1}%"));

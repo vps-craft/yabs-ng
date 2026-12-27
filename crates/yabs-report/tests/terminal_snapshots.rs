@@ -284,6 +284,12 @@ fn quick_pass_fixture() -> ReportV1 {
                     .to_string(),
         },
         disk: DiskBenchResult {
+            fdatasync_ms: None,
+            probe_sync_write_mbps: None,
+            large_write_fdatasync_ms: None,
+            write_burst_decay_pct: None,
+            host_cache_suspected: None,
+            host_cache_signals: None,
             adaptive_profile: None,
             unavailable_reason: None,
             engine_fallback_reason: None,

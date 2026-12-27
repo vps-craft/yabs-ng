@@ -176,6 +176,7 @@ pub fn run_demo_verdict() -> ExitCode {
         disk_direct_io_effective: true,
         disk_psi_io_pct: Some(0.4),
         disk_skipped: false,
+        disk_cache: None,
         disk_throughput_capped: false,
         net_offline: true,
         net_unverified: false,

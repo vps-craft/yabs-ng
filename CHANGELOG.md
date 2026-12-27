@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.17.0
+
+报告沿用 Schema 1.4.0，套件修订号保持为 11。磁盘新增 6 个可选 JSON 字段，保留原始吞吐量、延迟和 `DISK` 评级公式。
+
+### fio 与原生磁盘引擎测量口径对齐
+
+- 两套引擎复用预先填充不可压缩数据的测试文件，按 50/50 混合读写进行有放回随机采样。稳态测量前预热 1 秒，测试窗口不足 2 秒或预算紧张时自动取消预热。
+- 4K、64K、512K、1M 的异步队列深度上限依次为 QD 32/32/32/4，fio 单 job 对齐原生单环。同步回退时两者均采用 QD 8/8/8/4 上限。
+- fio 通过 `--output-format=json+` 获取读写完成延迟直方图，按每个区间的操作数合并后计算 P50/P99。原生引擎的 `clat` 只计入从实际提交 I/O 到收到完成通知的时间，使用相同的分位数算法。
+
+### 宿主机写回缓存识别
+
+- `Probe write` 优先使用 Linux `O_DIRECT` 或 macOS `F_NOCACHE`。文件系统拒绝直写时，在原预算内回退到缓冲写，排除客户机 Page Cache 拷贝速度对判定的干扰。
+- 分别记录探针刷盘耗时 `fdatasync_ms`、含刷盘写速 `probe_sync_write_mbps`、大块写后刷盘耗时 `large_write_fdatasync_ms` 和大块写前后半段的速率衰减 `write_burst_decay_pct`。
+- `host_cache_suspected` 与 `host_cache_signals` 披露判断及依据。直写探针显示刷盘显著拖慢写入，且有独立的写速倒挂或衰减证据时，Verdict 提示 `WATCH`。大块写速极端倒挂且同时出现低 4K IOPS 和高 QD1 P99 时也会提示 `WATCH`。单一弱信号仅作 `NOTE`，避免仅凭高写速误判带掉电保护的 NVMe。
+
 ## v0.16.0
 
 报告沿用 Schema 1.4.0，套件修订号保持为 11。网络节点新增 5 个可选 JSON 字段，保留原有的 `retransmits` 和 `retransmit_pct`。

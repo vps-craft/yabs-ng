@@ -178,7 +178,7 @@ pub struct RunArgs {
     #[arg(long, visible_alias = "work-dir")]
     pub disk_dir: Option<PathBuf>,
     /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
-    #[arg(long, default_value_t = false)]
+    #[arg(long, visible_alias = "native-disk", default_value_t = false)]
     pub force_native_disk: bool,
     /// Skip memory bandwidth & cache latency benchmark
     #[arg(long, default_value_t = false)]

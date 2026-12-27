@@ -64,6 +64,15 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
 
         let mut disk_warn = false;
         let mut disk_watch = false;
+        if let Some((suspected, signals)) = ctx.disk_cache {
+            let evidence = signals.join(", ");
+            if suspected {
+                disk_watch = true;
+                watches.push(format!("Host writeback cache likely inflated write throughput ({evidence})"));
+            } else {
+                notes.push(format!("Disk write variation ({evidence}). Host caching unconfirmed"));
+            }
+        }
         match ctx.disk_low_queue_p99_ms {
             Some(ms) if ms > DISK_LOW_QUEUE_P99_WARN_MS => {
                 flags.push("I/O Stalled");

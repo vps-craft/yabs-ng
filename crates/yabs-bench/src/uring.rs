@@ -27,7 +27,7 @@ fn drain_until(
 }
 
 pub enum UringOutcome {
-    Completed(DiskBlockResult),
+    Completed(DiskBlockResult, Option<f64>),
     Failed(UringFailure),
     /// The ring has been closed, but the kernel may still hold the old file
     /// and request buffers. Any fallback must use a fresh inode.
@@ -141,7 +141,7 @@ const _: () = assert!(std::mem::size_of::<IoUringCqe>() == 16);
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
 mod linux_impl {
     use super::*;
-    use crate::disk::AlignedBuf;
+    use crate::disk::{self, AlignedBuf, Window};
     use crate::hist::LatencyHistogram;
     use crate::prng::ChaCha8Rng;
     use std::fs::File;
@@ -385,15 +385,16 @@ mod linux_impl {
     }
 
     /// 使用原生 Linux io_uring 执行 50/50 随机读写。
-    pub fn run_uring_mixed_random_rw(
+    pub(crate) fn run_uring_mixed_random_rw(
         file: &File,
         file_bytes: u64,
         workload: (&str, usize),
         seed: u64,
         pool: &[u8],
         qd: usize,
-        duration: Duration,
+        window: Window,
     ) -> UringOutcome {
+        let duration = window.duration;
         let (label, bs) = workload;
         let num_blocks = file_bytes / bs as u64;
         if num_blocks == 0 {
@@ -435,7 +436,7 @@ mod linux_impl {
 
         let raw_fd = file.as_raw_fd();
         let mut rng = ChaCha8Rng::new(seed, 0xD15C_3000 ^ bs as u64);
-        let mut hist = LatencyHistogram::new();
+        let mut hist = LatencyHistogram::clat();
         let mut reads = 0u64;
         let mut writes = 0u64;
         let mut in_flight = 0usize;
@@ -443,14 +444,30 @@ mod linux_impl {
         let mut pending = 0u32;
         let mut submission_failed = false;
 
-        let start = Instant::now();
+        let start = Instant::now() + window.ramp;
+        let midpoint = start + duration / 2;
         let deadline = start + duration;
+        let mut early_writes = 0;
+        let mut queued = Vec::with_capacity(eff_qd);
+        // Stamp a whole batch at the actual enter call, after SQE setup and
+        // payload preparation. A short submission leaves the suffix for retry.
+        let submit = |queued: &mut Vec<usize>, slots: &mut [SlotState]| {
+            let issued = Instant::now();
+            let submitted = ring.enter(queued.len() as u32, 0, 0).ok()? as usize;
+            if submitted == 0 || submitted > queued.len() {
+                return None;
+            }
+            for id in queued.drain(..submitted) {
+                slots[id].start = issued;
+            }
+            Some(submitted as u32)
+        };
 
         // SAFETY: bufs and iovecs remain pinned in place until all in_flight CQEs are drained below
         let mut sq_tail = unsafe { (*ring.sq_tail).load(Ordering::Relaxed) };
         let mut cq_head = unsafe { (*ring.cq_head).load(Ordering::Relaxed) };
 
-        let drain_cqes = |cq_head: &mut u32,
+        let mut drain_cqes = |cq_head: &mut u32,
                           in_flight: &mut usize,
                           free_slots: &mut Vec<usize>,
                           reads: &mut u64,
@@ -459,20 +476,22 @@ mod linux_impl {
                           hist: &mut LatencyHistogram,
                           slots: &[SlotState]| {
             let cq_tail = unsafe { (*ring.cq_tail).load(Ordering::Acquire) };
+            let completed = Instant::now();
             while *cq_head != cq_tail {
                 let cqe = unsafe { *ring.cqes.add((*cq_head & ring.cq_mask) as usize) };
                 let slot_id = cqe.user_data as usize;
                 if slot_id < slots.len() {
-                    if cqe.res == bs as i32 {
-                        let lat = slots[slot_id].start.elapsed().as_micros() as u64;
-                        hist.record(lat);
+                    if cqe.res != bs as i32 {
+                        *io_errors += 1;
+                    } else if slots[slot_id].start >= start {
+                        let lat = (completed - slots[slot_id].start).as_nanos() as u64;
+                        hist.record_ns(lat, 1);
                         if slots[slot_id].is_read {
                             *reads += 1;
                         } else {
                             *writes += 1;
+                            early_writes += u64::from(completed < midpoint);
                         }
-                    } else {
-                        *io_errors += 1;
                     }
                     free_slots.push(slot_id);
                 }
@@ -494,6 +513,10 @@ mod linux_impl {
                 let offset = blk_idx * bs as u64;
                 let is_read = (r & 1) == 0;
 
+                if !is_read {
+                    disk::scramble_pages(&mut bufs[slot_id], r);
+                    iovecs[slot_id].iov_base = bufs[slot_id].as_mut_ptr().cast();
+                }
                 let sq_idx = sq_tail & ring.sq_mask;
                 unsafe {
                     let sqe = &mut *ring.sqes_ptr.add(sq_idx as usize);
@@ -510,10 +533,8 @@ mod linux_impl {
                     sqe.user_data = slot_id as u64;
                     *ring.sq_array.add(sq_idx as usize) = sq_idx;
                 }
-                slots[slot_id] = SlotState {
-                    start: Instant::now(),
-                    is_read,
-                };
+                slots[slot_id].is_read = is_read;
+                queued.push(slot_id);
                 sq_tail = sq_tail.wrapping_add(1);
                 in_flight += 1;
                 to_submit += 1;
@@ -525,8 +546,8 @@ mod linux_impl {
 
             pending += to_submit;
             if pending > 0 {
-                match ring.enter(pending, 0, 0) {
-                    Ok(submitted) if submitted > 0 && submitted <= pending => pending -= submitted,
+                match submit(&mut queued, &mut slots) {
+                    Some(submitted) => pending -= submitted,
                     _ => {
                         submission_failed = true;
                         break;
@@ -573,8 +594,8 @@ mod linux_impl {
                 return false;
             }
             if pending > 0 {
-                match ring.enter(pending, 0, 0) {
-                    Ok(submitted) if submitted > 0 && submitted <= pending => pending -= submitted,
+                match submit(&mut queued, &mut slots) {
+                    Some(submitted) => pending -= submitted,
                     _ => return false,
                 }
             } else if ring.wait_for_completion(drain_deadline).is_err() {
@@ -606,9 +627,6 @@ mod linux_impl {
         }
 
         let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-        if file.sync_data().is_err() {
-            return UringOutcome::Failed(UringFailure::RunFailed("data sync failed"));
-        }
         let mb_per_op = bs as f64 / 1_000_000.0;
         UringOutcome::Completed(DiskBlockResult {
             block_size: label.to_string(),
@@ -621,12 +639,14 @@ mod linux_impl {
             effective_iodepth: Some(eff_qd),
             engine_tier: Some(DiskEngineTier::NativeUring),
             access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
-        })
+        }, disk::half_decay(window, early_writes, writes))
     }
 }
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
-pub use linux_impl::{probe, run_uring_mixed_random_rw};
+pub use linux_impl::probe;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
+pub(crate) use linux_impl::run_uring_mixed_random_rw;
 
 #[cfg(all(
     target_os = "linux",
@@ -640,14 +660,14 @@ pub fn probe() -> Result<(), UringFailure> {
     target_os = "linux",
     not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))
 ))]
-pub fn run_uring_mixed_random_rw(
+pub(crate) fn run_uring_mixed_random_rw(
     _file: &std::fs::File,
     _file_bytes: u64,
     _workload: (&str, usize),
     _seed: u64,
     _pool: &[u8],
     _qd: usize,
-    _duration: std::time::Duration,
+    _window: crate::disk::Window,
 ) -> UringOutcome {
     UringOutcome::Failed(UringFailure::RunFailed("unsupported architecture"))
 }

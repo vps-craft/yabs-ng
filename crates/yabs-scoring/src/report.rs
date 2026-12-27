@@ -247,6 +247,9 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         disk_direct_io_effective: disk_res.direct_io_effective,
         disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
         disk_skipped: report.preflight.skip_disk || disk_res.queue_depth == "skipped",
+        disk_cache: disk_res.host_cache_signals.as_deref()
+            .filter(|signals| !signals.is_empty())
+            .map(|signals| (disk_res.host_cache_suspected == Some(true), signals)),
         disk_throughput_capped: report.disk_budget_capped() && disk_res.blocks.is_empty(),
         net_offline: net_res.offline_skipped,
         net_throughput_used: net_res.has_throughput(),

@@ -565,6 +565,18 @@ pub struct DiskLatencyProbe {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBenchResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fdatasync_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_sync_write_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_write_fdatasync_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_burst_decay_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_cache_suspected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_cache_signals: Option<Vec<String>>,
     pub engine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_fallback_reason: Option<String>,

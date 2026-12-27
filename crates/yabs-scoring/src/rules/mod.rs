@@ -50,6 +50,7 @@ pub struct RatingContext<'a> {
     pub disk_direct_io_effective: bool,
     pub disk_psi_io_pct: Option<f64>,
     pub disk_skipped: bool,
+    pub disk_cache: Option<(bool, &'a [String])>,
     pub disk_throughput_capped: bool,
     pub net_offline: bool,
     pub net_unverified: bool,
