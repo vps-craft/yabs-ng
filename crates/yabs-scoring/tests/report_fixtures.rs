@@ -823,6 +823,10 @@ fn directional_retransmission_findings_follow_peak_throughput_and_window() {
         (0.1, 17.1, 40., 500., "steady_state", HealthStatus::Warn, "17.1% (recv)", "ingress rate policing"),
         (15.0, 0.0, 40., 500., "full_window", HealthStatus::Warn, "15.0% (send)", "outbound congestion"),
         (1.0, 0.1, 500., 500., "steady_state", HealthStatus::Watch, "1.0% (send)", "policing"),
+        (0.0, 8.0, 800., 15., "steady_state", HealthStatus::Warn, "8.0% (recv)", "return-path congestion"),
+        (8.0, 0.0, 15., 800., "steady_state", HealthStatus::Warn, "8.0% (send)", "outbound congestion"),
+        (8.0, 0.0, 800., 15., "steady_state", HealthStatus::Watch, "8.0% (send)", "healthy throughput"),
+        (0.0, 8.0, 15., 800., "steady_state", HealthStatus::Watch, "8.0% (recv)", "healthy throughput"),
         (0.0, 0.1, 500., 500., "full_window", HealthStatus::Pass, "0.100% (recv)", "peak"),
     ] {
         report.network = NetworkBenchResult {
@@ -845,6 +849,67 @@ fn directional_retransmission_findings_follow_peak_throughput_and_window() {
         };
         assert!(findings.iter().any(|s| s.contains(&scope.replace('_', "-"))
             && s.contains(&format!("{location} on EU-West (Eranium)")) && s.contains(cause)), "{findings:?}");
+    }
+}
+
+#[test]
+fn a_single_directional_rate_uses_only_its_own_throughput() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for (up, down, expected) in [
+        (Some(100.0), None, HealthStatus::Watch),
+        (None, Some(800.0), HealthStatus::Warn),
+    ] {
+        report.network = NetworkBenchResult {
+            iperf3_used: true,
+            nodes: vec![NetworkNodeProbe {
+                engine: Some("iperf3".into()), status: "partial".into(), reachable: true,
+                send_mbps: up, recv_mbps: down, send_retransmit_pct: Some(1.0),
+                retransmit_pct: Some(1.0), ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let v = evaluate(&report);
+        assert_eq!(v.scorecard.network.health, expected);
+        let findings = if expected == HealthStatus::Warn { &v.warnings } else { &v.watches };
+        assert!(findings.iter().any(|s| s.contains("1.0% (send)")), "{findings:?}");
+    }
+}
+
+#[test]
+fn asymmetric_node_keeps_the_healthy_peak_separate_from_the_congested_direction() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for (send, recv, up, down, congested, peak, cause) in [
+        (10.0, 8.0, 800., 15., "recv", "send", "return-path congestion"),
+        (8.0, 10.0, 15., 800., "send", "recv", "outbound congestion"),
+        (8.0, 8.0, 100., 99.9, "recv", "send", "return-path congestion"),
+    ] {
+        let highest = f64::max(send, recv);
+        report.network = NetworkBenchResult {
+            iperf3_used: true,
+            nodes: vec![NetworkNodeProbe {
+                region: "AP-East".into(), provider: "Test".into(), status: "ok".into(),
+                engine: Some("iperf3".into()), reachable: true,
+                send_mbps: Some(up), recv_mbps: Some(down),
+                send_retransmit_pct: Some(send), recv_retransmit_pct: Some(recv),
+                retransmit_pct: Some(highest), retransmit_scope: Some("steady_state".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let v = evaluate(&report);
+        assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
+        let warnings: Vec<_> = v.warnings.iter().filter(|s| s.contains("TCP retransmission")).collect();
+        assert_eq!(warnings.len(), 1);
+        let warning = warnings[0];
+        assert!(warning.contains(&format!("8.0% ({congested}) on AP-East (Test)")), "{warning}");
+        assert!(warning.contains(cause) && !warning.contains("healthy throughput"), "{warning}");
+        // Window metadata belongs to the peak, even when the percentages tie.
+        assert!(!warning.contains("steady-state"));
+        assert!(v.notes.iter().any(|s| s.contains(&format!(
+            "peak steady-state TCP retransmission rate {highest:.3}% ({peak}) on AP-East (Test)"
+        ))), "{:?}", v.notes);
     }
 }
 

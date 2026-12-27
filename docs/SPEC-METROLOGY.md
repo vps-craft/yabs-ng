@@ -260,7 +260,7 @@ or less, host caching can inflate large-block throughput.
 | Cgroup throttled time | ≥ 2% | ≥ 10% |
 | Verified DRAM latency | > 160 ns, or > 130 ns with memory pressure | > 230 ns |
 | 4 KiB low-queue P99 | > 5 ms | > 20 ms |
-| Estimated TCP retransmission rate | ≥ 1% | ≥ 15%, or ≥ 1% with a missing direction or either direction below 100 Mbps |
+| Estimated TCP retransmission rate | ≥ 1% | ≥ 15%, or ≥ 1% when throughput in that direction is missing or below 100 Mbps |
 | Legacy retransmit count without rate | ≥ 2,000 | ≥ 15,000 |
 
 ### TCP throughput and retransmissions
@@ -274,13 +274,20 @@ prefer `-O 2` when three measured seconds still fit. With only the minimum
 budget, measure the full window. An explicit rejection of the omit option
 permits one retry without it within the same deadline.
 
-For send, sum bytes, elapsed seconds and retransmissions over non-omitted
-intervals. Compute Mbps from total bytes and total time. This avoids older
-summaries that include startup retransmissions. Record omitted counters
-separately as `startup_send_retransmits` for diagnosis only. Fall back to
-`end.sum_sent` without usable intervals. For receive, take throughput from
-`end.sum_received` when available, and use the remote `end.sum_sent` for
-bytes and retransmissions. Missing counters remain unknown.
+For both directions, prefer positive `end.sum_received.bits_per_second`.
+A short test can end while some sender bytes are still queued or in flight.
+If the receiver rate is missing or nonpositive, send falls back to total
+non-omitted bytes times eight divided by total non-omitted seconds, then
+to `end.sum_sent.bits_per_second`. Receive falls back directly to the sender
+summary.
+
+Keep send retransmissions and their byte denominator together in the
+non-omitted sender intervals, independent of the displayed throughput.
+This avoids older summaries that include startup retransmissions. Record
+omitted counters separately as `startup_send_retransmits` for diagnosis
+only. Without a usable window (including zero duration or all intervals
+omitted), use `end.sum_sent`. For receive, use the remote `end.sum_sent`
+for bytes and retransmissions. Missing counters remain unknown.
 
 For each sender, estimate delivered segments as
 `max(1, ceil(sent_bytes / MSS))`. If bytes are missing, use sender bitrate
@@ -297,7 +304,13 @@ available percentage. When plans differ, `omit_secs` and `retransmit_scope`
 send on ties or the first completed direction if no rate is available.
 Historical aggregate-only reports retain their original values.
 
-The thresholds above apply to both windows. For WARN, healthy throughput
+Apply the thresholds independently to each direction. A slow direction
+can trigger WARN even if the other direction has a higher rate and healthy
+throughput. Keep the peak in a separate note in that case. Only the
+peak direction has a recorded window. For legacy aggregate rates, either
+direction missing or below 100 Mbps still counts as impaired.
+
+For WARN, healthy throughput
 in the affected direction can suggest rate policing or aggressive congestion
 control. Low throughput can suggest congestion or loss on that path.
 Startup counts alone never affect health or grade.

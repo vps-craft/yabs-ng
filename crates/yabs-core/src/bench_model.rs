@@ -715,12 +715,19 @@ impl NetworkNodeProbe {
     }
 
     pub fn retransmission_finding(&self, pct: f64, peak: bool) -> String {
+        self.retransmission_finding_for(pct, peak, self.retransmit_direction())
+    }
+
+    pub fn retransmission_finding_for(&self, pct: f64, peak: bool, direction: Option<&str>) -> String {
+        // The report records the window of the node peak only. The other
+        // direction may have had a different budget or a legacy retry.
         let scope = match self.retransmit_scope.as_deref() {
+            _ if direction != self.retransmit_direction() => "",
             Some("steady_state") => "steady-state ",
             Some("full_window") => "full-window ",
             _ => "",
         };
-        let direction = match self.retransmit_direction() {
+        let direction = match direction {
             Some("send") => " (send)",
             Some("recv") => " (recv)",
             _ => "",

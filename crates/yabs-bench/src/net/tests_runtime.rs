@@ -544,7 +544,7 @@ fn iperf_busy_switches_twice_and_records_successful_port() {
     assert_eq!(ports[2], ports[3], "both directions use the successful port");
     assert_eq!(report.port, ports[2]);
     assert_eq!(report.status, "ok");
-    assert_eq!((report.send_mbps, report.recv_mbps), (Some(430.0), Some(420.0)));
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(420.0), Some(420.0)));
     assert_eq!(report.retransmits, Some(4));
     assert!(report.retransmit_pct.is_some_and(|pct| pct > 0.0 && pct < 1.0));
 }

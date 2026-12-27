@@ -118,24 +118,22 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         }
         if let Some(rate) = &ctx.net_retransmission {
             let (peak, pct) = rate.peak;
-            if let Some((node, severe_pct)) = rate.congestion {
+            if let Some(issue) = &rate.congestion {
                 flags.push("Net Congestion");
                 net_warn = true;
-                let finding = node.retransmission_finding(severe_pct, false);
-                let healthy = |mbps: Option<f64>| {
-                    mbps.is_some_and(|v| v >= crate::thresholds::NET_RETR_HEALTHY_MBPS)
-                };
-                let cause = match node.retransmit_direction() {
-                    Some("send") if healthy(node.send_mbps) =>
+                let node = issue.node;
+                let finding = node.retransmission_finding_for(issue.pct, false, issue.direction);
+                let cause = match issue.direction {
+                    Some("send") if issue.healthy_throughput =>
                         "Despite healthy throughput, egress rate policing or aggressive congestion control is possible.",
-                    Some("recv") if healthy(node.recv_mbps) =>
+                    Some("recv") if issue.healthy_throughput =>
                         "Despite healthy throughput, ingress rate policing or aggressive congestion control is possible.",
                     Some("send") => "Possible outbound congestion or packet loss.",
                     Some("recv") => "Possible return-path congestion or packet loss.",
                     _ => "Possible congestion or packet loss.",
                 };
                 warnings.push(format!("{finding}. {cause}"));
-                if !std::ptr::eq(node, peak) {
+                if !std::ptr::eq(node, peak) || issue.direction != peak.retransmit_direction() {
                     notes.push(peak.retransmission_finding(pct, true));
                 }
             } else if rate.elevated() {
