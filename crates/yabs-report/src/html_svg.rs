@@ -507,7 +507,7 @@ fn render_disk_html(report: &ReportV1) -> String {
     if let Some(mix) = disk_random_mix(&report.disk) {
         let _ = write!(s, "<p>Profile · {mix}</p>");
     }
-    let evidence = crate::format::disk_write_evidence(&report.disk);
+    let evidence = crate::format::disk_write_evidence(&report.disk, None);
     if !evidence.is_empty() {
         let _ = write!(s, "<p>Write evidence · {}</p>", escape_html(&evidence.join(" · ")));
     }

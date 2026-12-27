@@ -84,7 +84,9 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             ];
             write_kv_segments(out, width, compact, st, "Disk sizing", &estimates, sep);
         }
-        let evidence = crate::format::disk_write_evidence(&report.disk);
+        let displayed_probe = report.disk.adaptive_profile.as_ref()
+            .and_then(|profile| profile.estimated_write_mbps.value());
+        let evidence = crate::format::disk_write_evidence(&report.disk, displayed_probe);
         if !evidence.is_empty() {
             write_kv_segments(out, width, compact, st, "Write evidence", &evidence, sep);
         }

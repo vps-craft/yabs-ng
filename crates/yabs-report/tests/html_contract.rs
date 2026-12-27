@@ -69,6 +69,33 @@ fn skipped_disk_and_unavailable_steal_keep_their_headings_compact() {
 }
 
 #[test]
+fn audit_avoids_duplicate_synced_rates_but_preserves_distinct_evidence() {
+    use yabs_core::bench_model::DiskAdaptiveProfile;
+
+    let mut report = linux_report();
+    report.disk.adaptive_profile = Some(DiskAdaptiveProfile {
+        requested_mib: 256, low_ram_scaled_from_mib: None, actual_mib: 256,
+        estimated_write_mbps: Metric::Measured(115.0), estimated_read_iops: Metric::default(),
+        speed_class: "medium".into(), adaptive_downscaled: false, space_limited: false,
+    });
+    report.disk.fdatasync_ms = Some(1.5);
+    report.disk.large_write_fdatasync_ms = Some(0.0);
+    for (synced, distinct) in [(115.0, false), (115.01, false), (110.0, true)] {
+        report.disk.probe_sync_write_mbps = Some(synced);
+        for width in [50, 88] {
+            let output = render_terminal_with_options(&report, &[], RenderOptions {
+                view: TerminalView::Audit, width, ..RenderOptions::plain_default()
+            });
+            assert!(output.contains("Probe write 115.0 MB/s"));
+            assert_eq!(output.contains("Synced "), distinct);
+            assert!(output.contains("fdatasync 1.50 ms") && output.contains("Large sync 0.00 ms"));
+            assert!(output.lines().all(|line| yabs_report::style::visible_width(line) <= width));
+        }
+        assert!(render_html(&report).contains(&format!("Synced {synced:.1} MB/s")));
+    }
+}
+
+#[test]
 fn disk_barriers_and_cache_evidence_fit_narrow_and_wide_audits() {
     let mut report = linux_report();
     report.disk.fdatasync_ms = Some(80.0);

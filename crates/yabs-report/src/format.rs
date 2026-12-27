@@ -5,13 +5,18 @@ use yabs_core::bench_model::{
 };
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{CpuInfo, SystemFingerprint};
-pub(crate) fn disk_write_evidence(disk: &DiskBenchResult) -> Vec<String> {
+
+pub(crate) fn disk_write_evidence(disk: &DiskBenchResult, displayed_probe: Option<f64>) -> Vec<String> {
     let mut items = Vec::new();
     if let Some(ms) = disk.fdatasync_ms {
         items.push(format!("fdatasync {ms:.2} ms"));
     }
     if let Some(rate) = disk.probe_sync_write_mbps {
-        items.push(format!("Synced {rate:.1} MB/s"));
+        // Disk sizing already prints the sync-inclusive rate in Audit.
+        let synced = format!("{rate:.1} MB/s");
+        if !displayed_probe.is_some_and(|v| format!("{v:.1} MB/s") == synced) {
+            items.push(format!("Synced {synced}"));
+        }
     }
     if let Some(ms) = disk.large_write_fdatasync_ms {
         items.push(format!("Large sync {ms:.2} ms"));

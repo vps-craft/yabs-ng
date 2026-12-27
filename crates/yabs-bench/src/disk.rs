@@ -929,23 +929,22 @@ fn collect_low_queue_probes(
     probes
 }
 
+fn create_disk_file(path: &Path, buffered: bool) -> std::io::Result<(File, bool)> {
+    let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+    if buffered {
+        return Ok((file, false));
+    }
+    drop(file);
+    open_direct_rw(path)
+}
+
 fn create_incompressible_file(
     path: &Path,
     total_bytes: u64,
     pool: &AlignedBuf,
     buffered: bool,
 ) -> std::io::Result<(File, bool)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    let access = if buffered {
-        (file, false)
-    } else {
-        drop(file);
-        open_direct_rw(path)?
-    };
+    let access = create_disk_file(path, buffered)?;
     let (file, direct, ()) = retry_buffered_io(path, access, |file, direct| {
         fill_disk_file(file, total_bytes, pool, direct)
     })?;

@@ -243,11 +243,23 @@ syncs the descriptor and samples random 4 KiB direct reads. The historical
 `adaptive_profile.estimated_write_mbps` already includes the data barrier.
 `probe_sync_write_mbps` exposes the same bytes divided by write plus flush
 time, with the barrier counted once. `fdatasync_ms` times only the barrier.
-The pre-barrier rate is used to quantify slowdown. The supervisor retains
-completed rows before flushing and bounds each optional large-block flush
-to two seconds within the phase deadline. `large_write_fdatasync_ms` records
-the longest completed large-block flush. A successful guest sync cannot
-establish physical media durability.
+The probe attempts aligned 64 KiB writes using Linux `O_DIRECT` or macOS
+`F_NOCACHE`. If the filesystem rejects direct I/O at open or write time,
+the buffered retry shares the original 300 ms write cutoff. Its synced rate
+still sizes the workload, but the guest page-cache copy rate is excluded
+from both the slowdown and pre-flush inversion tests. The read window
+shrinks when the worker budget runs low. Audit shows the synced rate once
+under Disk sizing and retains the barrier timings under Write evidence.
+
+The supervisor retains completed rows before flushing and bounds each
+optional large-block flush to two seconds within the phase deadline.
+`large_write_fdatasync_ms` records the longest completed large-block flush.
+fio writes the pre-created file while the worker keeps a descriptor open
+on that inode. Native workers sync the active workload file after completion,
+including the replacement file after a ring teardown. A virtual device
+advertising no volatile write cache (`WCE=0`) may need no additional flush.
+A measured barrier can then round to `0.00 ms`. This is a valid observation
+and cannot establish physical media durability.
 
 Explicit disk size still respects free-space limits. Preserve at
 least 128 MiB free and cap the test file at half the available space.
@@ -281,7 +293,7 @@ Only direct I/O is eligible for a host-cache finding. The optional
 `host_cache_signals` lists observed evidence when present. Set
 `host_cache_suspected` and issue a WATCH when either condition holds.
 
-* The probe barrier takes at least 25 ms and reduces the effective rate
+* The direct-write probe barrier takes at least 25 ms and reduces the effective rate
   by at least half, together with a large-block write rate at least four
   times the synced probe or a write decay of at least 30%. To avoid counting
   a single long flush twice, the rate comparison also needs a fourfold

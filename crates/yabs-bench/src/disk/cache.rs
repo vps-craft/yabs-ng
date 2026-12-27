@@ -21,12 +21,12 @@ pub(super) fn annotate(report: &mut DiskBenchResult, estimate: DiskEstimate) {
     let mut signals = Vec::new();
     let mut delayed = false;
     if let (Some(ms), Some(before), Some(after)) =
-        (estimate.fdatasync_ms, estimate.buffered_write_mbps, sync)
+        (estimate.fdatasync_ms, estimate.direct_write_mbps, sync)
     {
         delayed = ms >= 25.0 && after <= before * 0.5;
         if delayed {
             signals.push(format!(
-                "fdatasync {ms:.1} ms, write {before:.0} to {after:.1} MB/s"
+                "direct probe fdatasync {ms:.1} ms, write {before:.0} to {after:.1} MB/s"
             ));
         }
     }
@@ -39,7 +39,7 @@ pub(super) fn annotate(report: &mut DiskBenchResult, estimate: DiskEstimate) {
             // this ratio. Require an inversion even before that flush, or
             // corroboration from a separate large-block barrier.
             independent_inversion = estimate
-                .buffered_write_mbps
+                .direct_write_mbps
                 .is_some_and(|before| before > 0.0 && block.write_bw_mbps >= 4.0 * before);
             signals.push(format!(
                 "{} write {:.0} MB/s ({ratio:.1}x sync probe)",
@@ -103,10 +103,56 @@ mod tests {
 
     fn probe(before: f64, after: f64, ms: f64) -> DiskEstimate {
         DiskEstimate {
-            buffered_write_mbps: Some(before),
+            direct_write_mbps: Some(before),
             write_mbps: Some(after),
             fdatasync_ms: Some(ms),
             read_iops: Some(3000.0),
+        }
+    }
+
+    #[test]
+    fn buffered_azure_probes_cannot_imply_a_direct_write_slowdown() {
+        for (synced, flush) in [(120.7, 33.9), (76.0, 54.3), (37.8, 110.1), (37.8, 110.0)] {
+            let mut disk = sample(120.0, 0.0);
+            annotate(
+                &mut disk,
+                DiskEstimate {
+                    write_mbps: Some(synced),
+                    fdatasync_ms: Some(flush),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(disk.probe_sync_write_mbps, Some(synced));
+            assert_eq!(disk.fdatasync_ms, Some(flush));
+            assert_eq!(disk.host_cache_suspected, Some(false));
+            assert_eq!(disk.host_cache_signals, None);
+        }
+    }
+
+    #[test]
+    fn write_through_direct_probe_has_no_cache_signals() {
+        let mut disk = sample(140.0, 0.0);
+        annotate(&mut disk, probe(120.0, 115.0, 1.5));
+        assert_eq!(disk.host_cache_suspected, Some(false));
+        assert_eq!(disk.host_cache_signals, None);
+    }
+
+    #[test]
+    fn direct_probe_slowdown_is_corroborated_by_large_sync_or_decay() {
+        for (flush, decay) in [(Some(25.0), 0.0), (None, 30.0)] {
+            let mut disk = sample(1900.0, decay);
+            disk.large_write_fdatasync_ms = flush;
+            annotate(&mut disk, probe(1500.0, 110.0, 40.0));
+            assert_eq!(disk.host_cache_suspected, Some(true));
+            let signals = disk.host_cache_signals.unwrap();
+            assert!(signals
+                .iter()
+                .any(|s| s == "direct probe fdatasync 40.0 ms, write 1500 to 110.0 MB/s"));
+            assert!(signals.iter().any(|s| s.contains(if flush.is_some() {
+                "large write sync 25.0 ms"
+            } else {
+                "large write decay 30.0%"
+            })));
         }
     }
 

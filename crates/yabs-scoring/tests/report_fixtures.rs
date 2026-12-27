@@ -87,14 +87,15 @@ fn writeback_disclosure_preserves_grade_and_existing_stall_priority() {
     assert!(weak.notes.iter().any(|n| n.contains("45.0%") && n.contains("unconfirmed")));
     assert!(!weak.watches.iter().any(|n| n.contains("writeback")));
     report.disk.host_cache_signals = Some(vec![
-        "fdatasync 80.0 ms, write 169 to 40.0 MB/s".into(), "512K write 1900 MB/s".into(),
+        "direct probe fdatasync 40.0 ms, write 1500 to 110.0 MB/s".into(),
+        "512K write 1900 MB/s (17.3x sync probe)".into(), "large write sync 25.0 ms".into(),
     ]);
     report.disk.host_cache_suspected = Some(true);
     let strong = evaluate(&report);
     assert_eq!(strong.scorecard.disk.grade, grade);
     assert_eq!(strong.scorecard.disk.health, HealthStatus::Watch);
-    assert!(strong.watches.iter().any(|w| w.contains("Host writeback") && w.contains("80.0 ms")
-        && w.contains("1900 MB/s")));
+    assert!(strong.watches.iter().any(|w| w.contains("Host writeback") && w.contains("direct probe fdatasync 40.0 ms")
+        && w.contains("1900 MB/s") && w.contains("large write sync 25.0 ms")));
     report.disk.latency_4k[0].p99_ms = 500.0;
     assert_eq!(evaluate(&report).scorecard.disk.health, HealthStatus::Warn);
     report.disk.direct_io_effective = false;
