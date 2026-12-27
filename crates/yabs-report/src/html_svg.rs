@@ -700,6 +700,9 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             )));
         }
     }
+    if let Some(busy) = report.stability.bench_other_cpu_busy_pct {
+        rows.push(("Bench other CPU", format!("{busy:.1}%")));
+    }
     if let Some(ratio) = report.cpu.scaling().filter(|v| !report.multi_core_capped() && v.is_finite()) {
         rows.push(("CPU scaling", format!("{ratio:.2}x")));
     }

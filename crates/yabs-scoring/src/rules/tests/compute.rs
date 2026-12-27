@@ -334,3 +334,70 @@ fn long_cpu_windows_warn_on_tail_decay_and_describe_the_observed_interval() {
                 "{}", verdict.final_title);
     }
 }
+
+#[test]
+fn local_load_uses_live_work_before_one_minute_load() {
+    let measured = |v| Some(Metric::Measured(v));
+    let unavailable = Some(Metric::Unavailable(UnavailReason::KernelUnexposed));
+    for (case, load, idle, other, psi, sc, mc, self_induced, expected) in [
+        ("kvm_std quiet", 0.62, Some(0.0), Some(0.2), unavailable, None, None, false, false),
+        ("CI residual load", 0.56, Some(0.0), Some(0.3), measured(0.0), None, measured(24.6), false, false),
+        ("kvm_1t busy baseline", 0.08, Some(94.7), Some(0.0), measured(32.3), None, measured(8.0), false, true),
+        ("intermittent", 0.2, Some(0.0), Some(15.0), measured(0.0), None, measured(10.0), false, true),
+        ("XanMod burst", 0.1, Some(40.0), Some(18.0), unavailable, None, None, false, true),
+        ("no PSI idle only", 0.1, Some(20.0), None, unavailable, None, None, false, true),
+        ("no PSI sustained", 0.1, Some(20.0), Some(5.0), None, None, None, false, true),
+        ("no PSI brief spike", 0.8, Some(40.0), Some(4.99), unavailable, None, None, false, false),
+        ("quiet phase", 0.8, Some(40.0), Some(4.99), measured(0.0), measured(8.0), None, false, false),
+        ("legacy baseline", 0.1, Some(20.0), None, measured(0.0), measured(5.0), None, false, true),
+        ("idle PSI", 0.1, Some(20.0), Some(0.0), measured(2.0), None, None, false, true),
+        ("strong no PSI", 0.0, None, Some(10.0), None, None, None, false, true),
+        ("moderate no PSI", 0.9, None, Some(9.99), None, None, None, false, false),
+        ("SC pressure", 0.0, None, Some(5.0), unavailable, measured(5.0), None, false, true),
+        ("MC pressure", 0.0, Some(0.0), Some(5.0), measured(0.0), None, measured(5.0), false, true),
+        ("self-induced", 0.9, Some(0.0), Some(5.0), measured(0.0), None, measured(20.0), true, false),
+        ("system noise", 2.0, None, Some(4.99), measured(2.0), None, None, false, false),
+        ("legacy no PSI", 0.5, None, None, None, None, None, false, true),
+        ("legacy quiet", 0.5, None, None, measured(0.0), None, None, false, false),
+        ("legacy pressure", 0.49, None, None, measured(2.0), None, None, false, false),
+    ] {
+        let telemetry = StabilityTelemetry {
+            avg_steal_pct: Metric::Measured(0.0),
+            idle_cpu_busy_pct: idle,
+            bench_other_cpu_busy_pct: other,
+            idle_cpu_psi_pct: psi,
+            single_core_cpu_psi_pct: sc,
+            multi_core_cpu_psi_pct: mc,
+            self_induced_cpu_psi: Some(self_induced),
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&telemetry);
+        ctx.load_per_core = Some(load);
+        assert_eq!(ctx.local_load(), expected, "{case}");
+        let verdict = evaluate_context(&ctx);
+        assert_eq!(verdict.final_title.contains("Local background load"), expected, "{case}");
+        if case == "CI residual load" {
+            assert!(verdict.final_title.contains("Active CPU contention"));
+            assert!(verdict.warnings.iter().any(|w| w.contains("24.6% multi-core CPU PSI")));
+        }
+    }
+}
+
+#[test]
+fn local_busy_cannot_override_steal_or_throttling() {
+    for (steal, throttle, expected) in [
+        (Metric::Measured(2.99), Metric::Measured(1.99), true),
+        (Metric::Measured(3.0), Metric::Measured(0.0), false),
+        (Metric::Measured(0.0), Metric::Measured(2.0), false),
+        (Metric::PermissionDenied, Metric::Measured(0.0), false),
+        (Metric::Measured(0.0), Metric::PermissionDenied, true),
+    ] {
+        let telemetry = StabilityTelemetry {
+            avg_steal_pct: steal,
+            cgroup_throttled_pct: throttle,
+            bench_other_cpu_busy_pct: Some(90.0),
+            ..Default::default()
+        };
+        assert_eq!(base_ctx(&telemetry).local_load(), expected);
+    }
+}

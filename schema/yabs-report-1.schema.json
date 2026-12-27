@@ -370,6 +370,7 @@
         "cpu_psi_basis": { "enum": ["window_total", "avg10"] },
         "idle_cpu_psi_pct": { "$ref": "#/definitions/metric" },
         "idle_cpu_busy_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "bench_other_cpu_busy_pct": { "type": "number", "minimum": 0, "maximum": 100 },
         "single_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
         "multi_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
         "cpu_psi_capacity": { "type": "number", "exclusiveMinimum": 0 },

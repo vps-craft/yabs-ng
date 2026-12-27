@@ -1900,12 +1900,13 @@ fn audit_shows_bandwidth_dispersion_and_guest_busy_at_both_widths() {
     report.memory.as_mut().unwrap().method.as_mut().unwrap().bandwidth_cv_pct =
         Some([11.1, 22.2, 33.3]);
     report.stability.idle_cpu_busy_pct = Some(20.1);
+    report.stability.bench_other_cpu_busy_pct = Some(15.2);
     for width in [50, 88] {
         let text = render_terminal_with_options(&report, &[], RenderOptions {
             width, view: TerminalView::Audit, ..RenderOptions::plain_default()
         });
         assert_max_width(&text, width);
-        for value in ["Bandwidth CV", "Read 11.1%", "Write 22.2%", "Copy 33.3%", "Idle-window CPU busy 20.1%"] {
+        for value in ["Bandwidth CV", "Read 11.1%", "Write 22.2%", "Copy 33.3%", "Idle-window CPU busy 20.1%", "Bench other CPU 15.2%"] {
             assert!(text.contains(value), "{value} missing at {width} columns: {text}");
         }
     }

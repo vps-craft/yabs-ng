@@ -25,6 +25,7 @@ use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{CpuPsiBasis, ScoreScale};
+use yabs_pal::telemetry::CpuTimeSnapshot;
 use yabs_telemetry::sampler::{sample_idle_cpu, start_isolated_sampler, CpuPsiWindow, SamplerConfig};
 use yabs_telemetry::stats::{summarize, TelemetryReport};
 
@@ -262,6 +263,7 @@ struct Phase {
     checksums: [u64; KERNELS],
     warmup_ms: u64,
     window_ms: u64,
+    other_busy_pct: Option<f64>,
     affinity: bool,
 }
 
@@ -277,6 +279,7 @@ fn phase(
     data: &Arc<Dataset>,
     dispatch: Dispatch,
     pins: &[Option<usize>],
+    available_cpus: &[usize],
     schedule: Schedule,
     on_start: impl FnOnce(),
 ) -> Phase {
@@ -295,6 +298,7 @@ fn phase(
     let mut checksums = [0; KERNELS];
     let mut warmup_ms = 0;
     let mut window_ms = 0;
+    let mut other_busy_pct = None;
     thread::scope(|scope| {
         let mut workers = Vec::with_capacity(pins.len());
         for (id, &pin) in pins.iter().enumerate() {
@@ -369,6 +373,9 @@ fn phase(
         pool.crossing.wait();
         warmup_ms = (micros() - warmup_start).div_ceil(1_000);
         on_start();
+        // Sample outside the timed slices. Use the entire allowed set, including
+        // the observer CPU excluded from StrictPinned workload placement.
+        let baseline = CpuTimeSnapshot::read(available_cpus);
         let start = micros();
         for _ in 0..schedule.slices() {
             let t0 = micros();
@@ -391,6 +398,11 @@ fn phase(
             slices.push(Slice::measured(counts, bin_us, (now - t0).max(1), (now - start).div_ceil(1_000)));
         }
         window_ms = (micros() - start).div_ceil(1_000);
+        if slices.len() >= SLICES_PER_ROUND {
+            other_busy_pct = baseline.and_then(|start| {
+                start.other_busy_pct(CpuTimeSnapshot::read(available_cpus)?)
+            });
+        }
         for (id, worker) in workers.into_iter().enumerate() {
             let reference = worker.join().expect("CPU worker panicked");
             if id == 0 {
@@ -403,6 +415,7 @@ fn phase(
         checksums,
         warmup_ms,
         window_ms,
+        other_busy_pct,
         affinity: !pool.pin_failed.load(Ordering::Relaxed),
     }
 }
@@ -425,7 +438,7 @@ fn multicore(
         })
         .collect();
     let mut sampler = None;
-    let phase = phase(data, dispatch, &pins, schedule, || {
+    let phase = phase(data, dispatch, &pins, &fp.cpu.available_cpus, schedule, || {
         sampler = Some(start_isolated_sampler(
             SamplerConfig {
                 harness_cpu: placement.harness_cpu,
@@ -440,6 +453,7 @@ fn multicore(
     });
     let mut report = sampler.expect("sampler started").stop_and_collect();
     report.affinity_applied &= phase.affinity;
+    report.summary.bench_other_cpu_busy_pct = phase.other_busy_pct;
     (phase, report)
 }
 
@@ -528,11 +542,12 @@ pub fn run_cpu_with_updates(
         remaining.saturating_sub(Duration::from_millis(450)),
     );
     let mut single_psi = None;
-    let sc_phase = phase(&data, dispatch, &[pin], schedule, || {
+    let sc_phase = phase(&data, dispatch, &[pin], &fp.cpu.available_cpus, schedule, || {
         single_psi = Some(CpuPsiWindow::start())
     });
     let mut telemetry = summarize(Vec::new(), false, Metric::default(), sc_phase.affinity);
     let single_psi = single_psi.map(CpuPsiWindow::finish);
+    telemetry.summary.bench_other_cpu_busy_pct = sc_phase.other_busy_pct;
     telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
     telemetry.summary.idle_cpu_busy_pct = idle_busy;
     telemetry.summary.single_core_cpu_psi_pct = single_psi;
@@ -615,6 +630,8 @@ pub fn run_cpu_with_updates(
         },
     );
     telemetry.affinity_applied &= sc_phase.affinity;
+    telemetry.summary.bench_other_cpu_busy_pct = sc_phase.other_busy_pct.into_iter()
+        .chain(mc_phase.other_busy_pct).reduce(f64::max);
     let Some(multi) = PhaseScore::new(&mc_phase.slices) else {
         return (result, telemetry, crate::cmd::is_aborted());
     };
@@ -836,6 +853,7 @@ mod tests {
             &data,
             Dispatch::detect(),
             &[None, None],
+            &[],
             Schedule {
                 rounds: 1,
                 slice: MIN_SLICE,

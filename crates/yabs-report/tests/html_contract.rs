@@ -69,6 +69,21 @@ fn skipped_disk_and_unavailable_steal_keep_their_headings_compact() {
 }
 
 #[test]
+fn other_cpu_is_optional_and_distinguishes_measured_zero_in_all_audit_formats() {
+    let mut report = linux_report();
+    for output in audit_formats(&report) {
+        assert!(!output.contains("Bench other CPU"));
+    }
+    assert!(serde_json::to_value(&report.stability).unwrap().get("bench_other_cpu_busy_pct").is_none());
+    report.stability.bench_other_cpu_busy_pct = Some(0.0);
+    let [terminal, html, markdown] = audit_formats(&report);
+    for output in [terminal, markdown] {
+        assert!(output.contains("Bench other CPU 0.0%"));
+    }
+    assert!(html.contains(r#"Bench other CPU</th><td class="mono">0.0%"#));
+}
+
+#[test]
 fn audit_avoids_duplicate_synced_rates_but_preserves_distinct_evidence() {
     use yabs_core::bench_model::DiskAdaptiveProfile;
 

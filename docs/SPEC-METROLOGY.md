@@ -322,13 +322,34 @@ idle, applicable single-core PSI, multi-core CV and sustained floor support
 that interpretation. CPU contention still considers independent steal and
 cgroup throttling. Missing phase evidence leaves attribution unknown.
 
-Attribute possible local background load only when measured steal is below 3%
-and no cgroup throttling ≥ 2% is observed. Require a one-minute load ≥ 0.5
-per logical CPU or quiet-window guest busy time ≥ 20%, together with
-idle PSI ≥ 2%, single-core PSI ≥ 5% or non-self-induced multi-core PSI ≥ 5%.
-Without independent evidence of guest work, report queue pressure without
-assigning it to local workloads. If idle PSI is unavailable, retain the
-one-minute load threshold as the fallback.
+Linux also samples `/proc/stat` and `/proc/self/stat` at both ends of each
+native single-core and multi-core measurement, outside the timed slices
+and after warmup. There is no additional sampling interval. Sum CPU rows
+for the full affinity/cpuset intersection, including the StrictPinned
+observer. If per-CPU coverage is incomplete at either endpoint, use the
+aggregate CPU row at both ends. The first eight counters include guest
+time in user and nice already. Subtract the process-wide change in utime
+plus stime (fields 14 and 15) from the change in active ticks, flooring at
+zero. Divide by the change in total ticks in the same USER_HZ units.
+
+`stability.bench_other_cpu_busy_pct` is the maximum valid phase percentage
+(0–100), using single-core alone if multi-core is unavailable. Omit it
+on other platforms or when no valid window exists. The estimate includes
+interrupt work and other activity on the selected CPUs, including tasks
+outside a container sharing those CPUs. It cannot identify individual tasks.
+
+Attribute local background load only with measured steal below 3% and
+no observed cgroup throttling ≥ 2%. Queue pressure means idle PSI ≥ 2%,
+single-core PSI ≥ 5% or non-self-induced multi-core PSI ≥ 5%.
+
+* Other CPU usage ≥ 10% is sufficient. From 5% to below 10%, queue
+  pressure corroborates this signal.
+* Quiet-window busy time ≥ 20% qualifies with idle PSI ≥ 2%. With other
+  queue pressure or missing idle PSI, it qualifies only if other CPU usage
+  was unavailable or ≥ 5%.
+* Only when both busy measurements are absent, require one-minute load
+  ≥ 0.5 per logical CPU and either queue pressure or missing idle PSI.
+
 Retest when idle. Independent warning thresholds still apply.
 
 When slow storage, limited space or low RAM reduces the test file to 256 MiB

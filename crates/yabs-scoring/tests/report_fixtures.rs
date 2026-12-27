@@ -1031,7 +1031,8 @@ fn quiet_guest_queueing_needs_independent_evidence_of_local_work() {
         (0.25, Some(19.9), 34.0, 0.0, false),
         (0.25, Some(20.0), 34.0, 0.0, true),
         (2.21, Some(75.0), 34.0, 0.0, true),
-        (0.50, Some(1.0), 34.0, 0.0, true),
+        (0.50, Some(1.0), 34.0, 0.0, false),
+        (0.50, None, 34.0, 0.0, true),
     ] {
         report.system.load_avg = Some([load, 0.14, 0.10]);
         report.stability = StabilityTelemetry {

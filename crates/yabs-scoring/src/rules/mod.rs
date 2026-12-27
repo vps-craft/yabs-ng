@@ -101,19 +101,34 @@ impl Retransmission<'_> {
 impl RatingContext<'_> {
     fn local_load(&self) -> bool {
         let tel = self.telemetry;
-        let high_load = self.load_per_core.is_some_and(|load| load >= 0.5);
-        // PSI measures queueing, not who caused it. Load can also outlive
-        // the job that caused it, so require current pressure when available.
-        let guest_busy = tel.idle_cpu_busy_pct.is_some_and(|v| v >= 20.0);
-        let pressure = tel.idle_cpu_psi_pct.and_then(Metric::value).map_or(high_load, |idle| {
-            idle >= 2.0
-                || tel.single_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0)
-                || (tel.self_induced_cpu_psi != Some(true)
-                    && tel.multi_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0))
-        });
-        (high_load || guest_busy) && pressure
-            && tel.avg_steal_pct.value().is_some_and(|steal| steal < 3.0)
-            && tel.cgroup_throttled_pct.value().is_none_or(|pct| pct < 2.0)
+        if !tel.avg_steal_pct.value().is_some_and(|v| v < 3.0)
+            || !tel.cgroup_throttled_pct.value().is_none_or(|v| v < 2.0)
+        {
+            return false;
+        }
+
+        let idle_psi = tel.idle_cpu_psi_pct.and_then(Metric::value);
+        let idle_pressure = idle_psi.is_some_and(|v| v >= 2.0);
+        let active_psi = idle_pressure
+            || tel.single_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0)
+            || (tel.self_induced_cpu_psi != Some(true)
+                && tel.multi_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0));
+
+        let other = tel.bench_other_cpu_busy_pct;
+        if other.is_some_and(|v| v >= 10.0 || (v >= 5.0 && active_psi)) {
+            return true;
+        }
+        if tel.idle_cpu_busy_pct.is_some() || other.is_some() {
+            // A quiet measured phase rules out a transient baseline spike,
+            // unless work and queueing were already observed together at idle.
+            return tel.idle_cpu_busy_pct.is_some_and(|v| v >= 20.0)
+                && (idle_pressure || ((active_psi || idle_psi.is_none())
+                    && other.is_none_or(|v| v >= 5.0)));
+        }
+
+        // One-minute load can outlive the workload. Use it only for reports
+        // and platforms without either live busy measurement.
+        self.load_per_core.is_some_and(|load| load >= 0.5) && (idle_psi.is_none() || active_psi)
     }
 }
 
