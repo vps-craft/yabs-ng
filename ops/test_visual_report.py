@@ -84,6 +84,21 @@ class VisualReport(unittest.TestCase):
             tree = ElementTree.fromstring(svg)
             self.assertIn("viewBox", tree.attrib)
             self.assertTrue(len(tree))
+            x0, y0, width, height = map(float, tree.attrib["viewBox"].split())
+            self.assertGreater(min(width, height), 0)
+            for shape in tree:
+                if shape.tag == "rect":
+                    x, y = float(shape.get("x", 0)), float(shape.get("y", 0))
+                    w, h = float(shape.get("width")), float(shape.get("height"))
+                elif shape.tag == "circle":
+                    radius = float(shape.get("r"))
+                    x, y = float(shape.get("cx")) - radius, float(shape.get("cy")) - radius
+                    w = h = 2 * radius
+                else:
+                    continue
+                self.assertTrue(x >= x0 and y >= y0 and w >= 0 and h >= 0)
+                self.assertLessEqual(x + w, x0 + width + 0.001)
+                self.assertLessEqual(y + h, y0 + height + 0.001)
             self.assertFalse(any(el.get("d") == "" for el in tree.iter("path")))
         return html
 
@@ -97,6 +112,43 @@ class VisualReport(unittest.TestCase):
                 html = self.check_page(path.read_bytes())
                 self.assertIn("<svg", html)
                 self.assertIn("Telemetry Chart", html)
+
+    def test_archive_wrappers_preserve_report_and_exclude_metadata(self):
+        raw = (ROOT / "schema/fixtures/linux-kvm.json").read_text()
+        expected = self.check_page(raw.encode())
+        metadata = {"delete_token": "PRIVATE_TOKEN", "full_ansi": "</script>PRIVATE_TRANSCRIPT"}
+        for layout in ("tabs", "single", None):
+            view = dict(metadata, layout_hint=layout) if layout else {}
+            for archive in [{"report": json.loads(raw), "terminal_view": view},
+                            {"reportJson": raw, "terminal": view, **metadata}]:
+                self.assertEqual(self.check_page(json.dumps(archive).encode()), expected)
+
+    def test_flat_and_extreme_scales(self):
+        report = json.loads((ROOT / "schema/fixtures/linux-kvm.json").read_bytes())
+        blocks = report["disk"]["blocks"]
+        for b in blocks:
+            b.update(read_bw_mbps=0, write_bw_mbps=0, latency_p50_ms=0, latency_p99_ms=0)
+        for node in report["network"]["nodes"]:
+            node.update(send_mbps=0, recv_mbps=0)
+        for sample in report["telemetry_series"]:
+            for key in ["ops_score", "steal_pct"]:
+                sample[key]["value"] = 0
+        report["memory"].update(seq_read_gbps=0, seq_write_gbps=0, seq_copy_gbps=0)
+        flat = self.check_page(json.dumps(report).encode())
+        for label in ["Throughput · MB/s", "Completion latency", "Regional throughput",
+                      "<figcaption>Memory bandwidth"]:
+            self.assertNotIn(label, flat)
+        blocks[0].update(read_bw_mbps=0.001, write_bw_mbps=3500)
+        report["network"]["nodes"][0].update(send_mbps=0.001, recv_mbps=3500)
+        report["memory"].update(seq_read_gbps=0.001, seq_write_gbps=3500)
+        wide = self.check_page(json.dumps(report).encode())
+        self.assertIn("1.00e-3", wide)
+        self.assertGreaterEqual(wide.count("log(1 + value/min)"), 3)
+        for figure in re.findall(r"<figure>.*?</figure>", wide, re.S):
+            if "log(1 + value/min)" in figure:
+                widths = [float(w) for w in re.findall(r'<rect [^>]*width="([.0-9]+)"', figure)]
+                self.assertGreater(min(widths), 0)
+                self.assertEqual(max(widths), 100)
 
     def test_edge_reports(self):
         def base():

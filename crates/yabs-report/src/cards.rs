@@ -1,6 +1,6 @@
 //! Public cards are a projection, never a redaction of a rendered report.
 //! Only numeric observations, enum labels and fixed vocabulary may leave here.
-use crate::format::{format_bytes, memory_status};
+use crate::format::{decimal, format_bytes, memory_status, valid_reading};
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
 use yabs_core::rating::{HealthStatus, SubScore, Tier};
@@ -15,8 +15,8 @@ pub fn render_bbcode_card(report: &ReportV1) -> String {
 
 fn reading(value: Option<f64>, unit: &str) -> String {
     value
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map_or_else(|| "N/A".into(), |n| format!("{n:.1}{unit}"))
+        .filter(valid_reading)
+        .map_or_else(|| "N/A".into(), |n| format!("{}{unit}", decimal(n, 1)))
 }
 
 fn measurements(report: &ReportV1) -> [String; 4] {
@@ -44,14 +44,17 @@ fn measurements(report: &ReportV1) -> [String; 4] {
     if let Some(b) = report.disk.blocks.iter().find(|b| b.block_size == "4K") {
         disk.push(format!(
             "4K {}",
-            reading(Some((b.read_iops + b.write_iops) / 1000.0), "k IOPS")
+            reading(
+                (b.read_iops >= 0.0 && b.write_iops >= 0.0).then_some((b.read_iops + b.write_iops) / 1000.0),
+                "k IOPS"
+            )
         ));
     }
     if let Some(p) = report
         .disk
         .latency_4k
         .iter()
-        .find(|p| p.iodepth == 1 && p.p99_ms.is_finite())
+        .find(|p| p.iodepth == 1 && valid_reading(&p.p99_ms))
     {
         disk.push(format!("QD1 P99 {:.2} ms", p.p99_ms));
     }
@@ -62,12 +65,12 @@ fn measurements(report: &ReportV1) -> [String; 4] {
     let send = nodes
         .iter()
         .filter_map(|n| n.send_mbps)
-        .filter(|v| v.is_finite())
+        .filter(valid_reading)
         .reduce(f64::max);
     let recv = nodes
         .iter()
         .filter_map(|n| n.recv_mbps)
-        .filter(|v| v.is_finite())
+        .filter(valid_reading)
         .reduce(f64::max);
     let mut net = Vec::new();
     if send.is_some() || recv.is_some() {
@@ -80,7 +83,7 @@ fn measurements(report: &ReportV1) -> [String; 4] {
     if let Some(rtt) = nodes
         .iter()
         .filter_map(|n| n.rtt_ms)
-        .filter(|v| v.is_finite())
+        .filter(valid_reading)
         .reduce(f64::min)
     {
         net.push(format!("Min RTT {rtt:.1} ms"));
@@ -88,6 +91,7 @@ fn measurements(report: &ReportV1) -> [String; 4] {
     if let Some(pct) = nodes
         .iter()
         .filter_map(|n| n.peak_retransmit_pct())
+        .filter(valid_reading)
         .reduce(f64::max)
     {
         net.push(format!("Peak retr {pct:.2}%"));

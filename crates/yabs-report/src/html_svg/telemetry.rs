@@ -77,10 +77,10 @@ pub(super) fn plot(
     }
     let p50 = cpu
         .and_then(|c| c.sustained_p50_score.value())
-        .filter(|v| v.is_finite());
+        .filter(valid_reading);
     let floor = cpu
         .and_then(|c| c.sustained_p95_floor_score.value())
-        .filter(|v| v.is_finite());
+        .filter(valid_reading);
     let top = [ops, p50, floor].into_iter().flatten().fold(1.0, f64::max);
     let low = points
         .iter()
@@ -90,24 +90,33 @@ pub(super) fn plot(
         .fold(top, f64::min);
     let base = (low - 0.03 * top).max(0.0);
     let elapsed = points.last().map_or(0, |p| p.0);
+    // Repeated or out-of-order clocks cannot support a time axis.
+    let timed = elapsed > 0 && points.windows(2).all(|w| w[0].0 < w[1].0);
     let x = |i: usize, t: u64| {
-        let frac = if elapsed > 0 {
-            t.min(elapsed) as f64 / elapsed as f64
+        let frac = if points.len() == 1 {
+            0.5
+        } else if timed {
+            t as f64 / elapsed as f64
         } else {
-            (i + 1) as f64 / points.len() as f64
+            i as f64 / (points.len() - 1) as f64
         };
         12.0 + frac * 456.0
     };
     let y = |v: f64| 165.0 - 145.0 * ((v - base) / (top - base)).clamp(0.0, 1.0);
     let sy = |v: f64| 165.0 - 145.0 * (v / steal.unwrap_or_default().max(20.0)).clamp(0.0, 1.0);
     let mut html =
-        String::from(r#"<figure><figcaption>Stability telemetry</figcaption><div class="legend">"#);
+        String::from(r#"<figure class="telemetry"><figcaption>Stability telemetry</figcaption><div class="legend">"#);
     if ops.is_some() {
-        let _ = write!(html, "<b>Throughput · axis {base:.0}–{top:.0}</b>");
+        let _ = write!(
+            html,
+            "<b>Throughput · axis {}–{}</b>",
+            decimal(base, 1),
+            decimal(top, 1)
+        );
     }
     let _ = write!(
         html,
-        r#"<b>{}</b></div><svg viewBox="0 0 480 193" role="img" aria-label="Telemetry Chart"><path class="grid" d="M12 20H468M12 56H468M12 92H468M12 128H468M12 165H468"/>"#,
+        r#"<b class="steal">{}</b></div><svg viewBox="0 0 480 177" role="img" aria-label="Telemetry Chart"><path class="grid" d="M12 20H468M12 56H468M12 92H468M12 128H468M12 165H468"/>"#,
         steal.map_or_else(|| "%Steal N/A".into(), |v| format!("%Steal · peak {v:.2}%"))
     );
     let mut path = String::new();
@@ -127,6 +136,7 @@ pub(super) fn plot(
             );
         }
         if let Some(v) = v {
+            let isolated = !active && points.get(i + 1).is_none_or(|p| p.2.is_none());
             if !active {
                 active = true;
                 let _ = write!(path, "M{x:.1},{:.1}h0.1", y(v));
@@ -135,11 +145,12 @@ pub(super) fn plot(
                 let _ = write!(path, "L{x:.1},{:.1}", y(v));
             }
             let _ = write!(area, "L{x:.1},{:.1}", y(v));
-            if points.len() <= 24 {
+            if points.len() <= 24 || isolated {
                 let _ = write!(
                     html,
-                    r#"<circle class="a" cx="{x:.1}" cy="{:.1}" r="3"><title>{t} ms · {v:.1}</title></circle>"#,
-                    y(v)
+                    r#"<circle class="a" cx="{x:.1}" cy="{:.1}" r="3"><title>{t} ms · {}</title></circle>"#,
+                    y(v),
+                    decimal(v, 1)
                 );
             }
             end = x;
@@ -163,7 +174,7 @@ pub(super) fn plot(
                 r#"<path class="{class}" stroke-dasharray="6 4" d="M12 {:.1}H468"/>"#,
                 y(v)
             );
-            let _ = write!(labels, r#"<span class="{class}">{key} {v:.1}</span>"#);
+            let _ = write!(labels, r#"<span class="{class}">{key} {}</span>"#, decimal(v, 1));
         }
     }
     if steal.is_some() {
@@ -174,14 +185,14 @@ pub(super) fn plot(
         );
         labels.push_str(r#"<span class="limit">5% Steal Threshold</span>"#);
     }
-    let axis = if elapsed == 0 {
+    let axis = if !timed {
         format!("Samples: {count}")
     } else {
         format!("{:.2}s · Samples: {count}", elapsed as f64 / 1000.0)
     };
     let _ = write!(
         html,
-        r#"<text x="12" y="185">0</text><text x="468" y="185" text-anchor="end">{axis}</text></svg><div class="legend">{labels}</div></figure>"#
+        r#"</svg><small>{axis}</small><div class="legend">{labels}</div></figure>"#
     );
     html
 }

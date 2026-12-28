@@ -52,15 +52,19 @@
 ## 兼容性范围
 
 本地渲染器与 Worker 的无快照回退路径已回放 25 份仓库报告和 11 个发布
-tag（v0.10.0 至 v0.17.0，含补丁版）生成的离线 CPU 报告。另将上述 36 份
-输入与当前的 88 列 Audit 快照打包，用 gzip 在本地回放 Worker 的
-`readUpload` 和 `renderReport`，全部通过。未上传到线上。
+tag（v0.10.0 至 v0.17.0，含补丁版）生成的离线 CPU 报告。仓库样本配当前
+88 列 Audit 快照，各发布版本配相应版本生成的快照。每份用 gzip 回放
+单页、标签页和省略布局提示、配色与完整转录的三种载荷，共 108 次。
+本地 Worker 的 `readUpload` 与 `renderReport` 均通过，逐字核对了
+报告 JSON（含 64 位整数）及各分区 ANSI，未上传到线上。
 旧链接读取无需通过新版上传校验。独立 Worker 的回退摘要读取
 `system.cpu.model`，仅有 `model_name` 时可能显示 N/A。建议在该仓库使用
 `model_name ?? model`，保留快照优先和 JSON 原文下载。此处未修改 Worker。
 
 运行 `python3 ops/test_visual_report.py` 可重放仓库样本并检查 HTML、SVG、
-脚本哈希和资源引用。离线重绘可信本地报告可使用以下命令。
+脚本哈希和资源引用。以下命令接受可信的报告原文、解压后的上传包或本地 R2 对象副本。
+重绘只读取结构化报告，不执行 ANSI，也不把包元数据写入页面。它不能
+恢复已过期的远端数据。请保留原件以查阅原始终端排版及未知扩展字段。
 
 ```sh
 cargo run --locked -q -p yabs-report --example render_html < report.json > report.html

@@ -2,12 +2,12 @@ mod charts;
 mod telemetry;
 
 use crate::format::{
-    cpu_score_text, cpu_topology, cpu_window_title, disk_fallback_note, disk_random_mix, escape_html,
-    execution_phases, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_latency_step,
-    memory_region, memory_status, net_direction, net_note, net_region, net_status, network_mode,
-    official_result_link, profile_badge, resolve_run_profile, show_network_throughput, thp_backing,
-    virt_controls, virt_environment,
+    cpu_score_text, cpu_topology, cpu_window_title, decimal, disk_fallback_note, disk_random_mix,
+    escape_html, execution_phases, format_bw_mbps, format_bytes, format_duration_ms, format_iops,
+    format_lat_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency,
+    memory_latency_step, memory_region, memory_status, net_direction, net_note, net_region, net_status,
+    network_mode, official_result_link, profile_badge, resolve_run_profile, show_network_throughput,
+    thp_backing, valid_reading, virt_controls, virt_environment,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{ReportV1, StageState, TelemetryPoint};
@@ -94,7 +94,6 @@ pub fn render_html(report: &ReportV1) -> String {
     let disk_section = render_disk_html(report);
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
-    let pct = |metric| format_metric(metric, true, |v| format!("{v:.1}%"));
     let disk_skipped = report.disk.blocks.is_empty()
         && (report.preflight.skip_disk
             || report.disk.queue_depth == "skipped"
@@ -139,10 +138,15 @@ pub fn render_html(report: &ReportV1) -> String {
         "Avg / P95 CPU %Steal",
         &[("Avg", pct(st.avg_steal_pct)), ("P95", pct(st.p95_steal_pct))],
     );
-    let decay_kpi = render_kpi(
-        "Burst → Sustained Decay",
-        &[("", pct(cpu.burst_to_sustained_decay_pct))],
-    );
+    // A negative decay is a legitimate improvement.
+    let decay = format_metric(cpu.burst_to_sustained_decay_pct, true, |v| {
+        if v.is_finite() {
+            format!("{v:.1}%")
+        } else {
+            "N/A".into()
+        }
+    });
+    let decay_kpi = render_kpi("Burst → Sustained Decay", &[("", decay)]);
     let floor_kpi = render_kpi(
         "Throughput floor below P50",
         &[("", pct(st.sustained_p95_floor_drop_pct))],
@@ -287,22 +291,21 @@ fn render_cpu_kernels(cpu: &yabs_core::bench_model::CpuBenchResult) -> String {
         r#"<details><summary>Kernel measurements</summary><div class="table-scroll"><table aria-label="CPU kernel details"><thead><tr><th>Kernel</th><th>Category</th><th class="num">SC score</th><th class="num">{multi_label} score</th><th class="num">Scaling</th><th class="num">SC ops/s</th><th class="num">{multi_label} ops/s</th></tr></thead><tbody>"#
     );
     for kernel in &cpu.kernels {
-        let reading = |value: Option<f64>| value.map_or_else(|| "—".into(), |value| format!("{value:.1}"));
+        let reading = |value: Option<f64>| value.map_or_else(|| "—".into(), |value| decimal(value, 1));
         let scaling = kernel
             .multi_score
             .filter(|_| cpu.threads_used > 1 && kernel.single_score > 0.0)
-            .map_or_else(
-                || "--".into(),
-                |value| format!("{:.2}x", value / kernel.single_score),
-            );
+            .map(|v| v / kernel.single_score)
+            .filter(valid_reading)
+            .map_or_else(|| "--".into(), |value| format!("{value:.2}x"));
         let _ = write!(
             html,
-            r#"<tr><td>{}</td><td>{}</td><td class="num">{:.1}</td><td class="num">{}</td><td class="num">{scaling}</td><td class="num">{:.1}</td><td class="num">{}</td></tr>"#,
+            r#"<tr><td>{}</td><td>{}</td><td class="num">{}</td><td class="num">{}</td><td class="num">{scaling}</td><td class="num">{}</td><td class="num">{}</td></tr>"#,
             escape_html(&kernel.id),
             kernel.category.short_label(),
-            kernel.single_score,
+            reading(Some(kernel.single_score)),
             reading(kernel.multi_score),
-            kernel.single_ops_per_sec,
+            reading(Some(kernel.single_ops_per_sec)),
             reading(kernel.multi_ops_per_sec)
         );
     }
@@ -376,10 +379,14 @@ fn render_kpi(label: &str, readings: &[(&str, String)]) -> String {
     )
 }
 
+fn pct(metric: yabs_core::metric::Metric<f64>) -> String {
+    format_metric(metric, true, |v| {
+        format_optional_number(Some(v), |v| format!("{v:.1}%"))
+    })
+}
+
 fn format_optional_number(value: Option<f64>, format: impl FnOnce(f64) -> String) -> String {
-    value
-        .filter(|v| v.is_finite())
-        .map_or_else(|| "N/A".into(), format)
+    value.filter(valid_reading).map_or_else(|| "N/A".into(), format)
 }
 
 fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Option<f64>)> {
@@ -391,23 +398,24 @@ fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Opt
             let peak_steal = window
                 .iter()
                 .filter_map(TelemetryPoint::peak_steal)
-                .filter(|v| v.is_finite())
+                .filter(valid_reading)
                 .reduce(f64::max);
-            let (total, interval) = window
+            let (mean, interval) = window
                 .iter()
                 .filter_map(|p| {
                     p.ops_score
                         .value()
-                        .filter(|ops| ops.is_finite())
+                        .filter(valid_reading)
                         .map(|ops| (ops, p.interval_us.max(1) as f64))
                 })
-                .fold((0.0, 0.0), |(total, interval), (ops, us)| {
-                    (total + ops * us, interval + us)
+                // Updating the weighted mean avoids overflow in ops * us.
+                .fold((0.0, 0.0), |(mean, interval), (ops, us)| {
+                    (mean + (ops - mean) * (us / (interval + us)), interval + us)
                 });
             (
                 window.last().unwrap().elapsed_ms,
                 peak_steal,
-                (interval > 0.0 && total.is_finite()).then(|| total / interval),
+                (interval > 0.0).then_some(mean),
             )
         })
         .collect()
@@ -441,7 +449,11 @@ fn render_radar_svg(report: &ReportV1) -> String {
         .find(|b| b.block_size == "4K")
         .filter(|b| {
             report.disk.direct_io_effective
+                && valid_reading(&b.read_iops)
+                && valid_reading(&b.write_iops)
                 && (b.read_iops + b.write_iops).is_finite()
+                && report.cpu.single_core_score > 0.0
+                && report.cpu.threads_used > 1
                 && report.cpu.single_core_score.is_finite()
         })
     else {
@@ -464,7 +476,7 @@ fn render_radar_svg(report: &ReportV1) -> String {
         let r = radius * step;
         let _ = write!(
             rings,
-            "<polygon points=\"{cx:.1},{t:.1} {ri:.1},{cy:.1} {cx:.1},{bo:.1} {le:.1},{cy:.1}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1\"/>",
+            "<polygon points=\"{cx:.1},{t:.1} {ri:.1},{cy:.1} {cx:.1},{bo:.1} {le:.1},{cy:.1}\" fill=\"none\" stroke=\"var(--axis)\" stroke-width=\"1\"/>",
             t = cy - r,
             ri = cx + r,
             bo = cy + r,
@@ -475,13 +487,13 @@ fn render_radar_svg(report: &ReportV1) -> String {
     format!(
         "<svg viewBox=\"0 0 400 220\" role=\"img\" aria-label=\"Capability Radar\">\
          {rings}\
-         <line x1=\"{cx}\" y1=\"{t}\" x2=\"{cx}\" y2=\"{bo}\" stroke=\"#334155\" stroke-width=\"1\"/>\
-         <line x1=\"{le}\" y1=\"{cy}\" x2=\"{ri}\" y2=\"{cy}\" stroke=\"#334155\" stroke-width=\"1\"/>\
-         <polygon points=\"{poly}\" fill=\"#60a5fa\" fill-opacity=\"0.32\" stroke=\"#60a5fa\" stroke-width=\"2.2\"/>\
+         <line x1=\"{cx}\" y1=\"{t}\" x2=\"{cx}\" y2=\"{bo}\" stroke=\"var(--axis)\" stroke-width=\"1\"/>\
+         <line x1=\"{le}\" y1=\"{cy}\" x2=\"{ri}\" y2=\"{cy}\" stroke=\"var(--axis)\" stroke-width=\"1\"/>\
+         <polygon points=\"{poly}\" fill=\"var(--b)\" fill-opacity=\"0.32\" stroke=\"var(--b)\" stroke-width=\"2.2\"/>\
          <text x=\"{cx}\" y=\"20\" text-anchor=\"middle\" fill=\"var(--muted)\" font-size=\"11\">Single-Core ({sc:.0}%)</text>\
-         <text x=\"378\" y=\"{cy}\" text-anchor=\"end\" fill=\"var(--muted)\" font-size=\"11\">CPU health ({health})</text>\
+         <text x=\"378\" y=\"64\" text-anchor=\"end\" fill=\"var(--muted)\" font-size=\"11\">CPU health ({health})</text>\
          <text x=\"{cx}\" y=\"212\" text-anchor=\"middle\" fill=\"var(--muted)\" font-size=\"11\">4K Disk I/O ({dk:.0}%)</text>\
-         <text x=\"22\" y=\"{cy}\" text-anchor=\"start\" fill=\"var(--muted)\" font-size=\"11\">MC Scaling ({mc:.0}%)</text>\
+         <text x=\"22\" y=\"64\" text-anchor=\"start\" fill=\"var(--muted)\" font-size=\"11\">MC Scaling ({mc:.0}%)</text>\
          </svg>",
         t = cy - radius,
         bo = cy + radius,
@@ -531,8 +543,18 @@ fn render_memory_html(report: &ReportV1) -> String {
                     if applied { "accepted" } else { "rejected" }.into()
                 });
                 let change = memory_latency_step(method, index).unwrap_or_else(|| "—".into());
-                let _ = write!(body, "<tr><td>{}</td><td>{}</td><td>{:.2} ns ({:.2}–{:.2})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                memory_region(method.latency_region(sample)), format_bytes(sample.working_set_bytes), sample.latency_ns, sample.min_latency_ns, sample.max_latency_ns, advice, thp_backing(sample), change);
+                let _ = write!(
+                    body,
+                    "<tr><td>{}</td><td>{}</td><td>{} ns ({}–{})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    memory_region(method.latency_region(sample)),
+                    format_bytes(sample.working_set_bytes),
+                    decimal(sample.latency_ns, 2),
+                    decimal(sample.min_latency_ns, 2),
+                    decimal(sample.max_latency_ns, 2),
+                    advice,
+                    thp_backing(sample),
+                    change
+                );
             }
             body.push_str("</tbody></table></details>");
         }
@@ -581,8 +603,8 @@ fn render_disk_html(report: &ReportV1) -> String {
         }
     }
     if let Some(idle) = report.disk.idle_io_psi_pct {
-        let baseline = format_metric(idle, true, |pct| format!("{pct:.1}%"));
-        let during = format_metric(report.disk.psi_io_some_pct, true, |pct| format!("{pct:.1}%"));
+        let baseline = pct(idle);
+        let during = pct(report.disk.psi_io_some_pct);
         let _ = write!(
             s,
             "<p>Idle I/O PSI {} · During disk test {}</p>",
@@ -593,26 +615,31 @@ fn render_disk_html(report: &ReportV1) -> String {
     s.push_str(&charts::disk(report));
     if !disk.blocks.is_empty() {
         s.push_str("<details><summary>Block measurements</summary><table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">Total (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>");
+        let both = |a: f64, b: f64| (valid_reading(&a) && valid_reading(&b)).then_some(a + b);
         for b in &report.disk.blocks {
             let _ = write!(
             s,
             "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             escape_html(&crate::format::disk_workload(b)),
-            format_bw_mbps(b.read_bw_mbps),
-            format_iops(b.read_iops),
-            format_bw_mbps(b.write_bw_mbps),
-            format_iops(b.write_iops),
-            format_bw_mbps(b.read_bw_mbps + b.write_bw_mbps),
-            format_iops(b.read_iops + b.write_iops),
-            format_lat_ms(b.latency_p50_ms),
-            format_lat_ms(b.latency_p99_ms)
+            format_optional_number(Some(b.read_bw_mbps), format_bw_mbps),
+            format_optional_number(Some(b.read_iops), format_iops),
+            format_optional_number(Some(b.write_bw_mbps), format_bw_mbps),
+            format_optional_number(Some(b.write_iops), format_iops),
+            format_optional_number(both(b.read_bw_mbps, b.write_bw_mbps), format_bw_mbps),
+            format_optional_number(both(b.read_iops, b.write_iops), format_iops),
+            format_optional_number(Some(b.latency_p50_ms), format_lat_ms),
+            format_optional_number(Some(b.latency_p99_ms), format_lat_ms)
         );
         }
         s.push_str("</tbody></table></details>");
     }
     if !report.disk.latency_4k.is_empty() {
         if let Some(qd1) = report.disk.latency_4k.iter().find(|probe| probe.iodepth == 1) {
-            let _ = write!(s, "<p>4K QD1 P99: {}</p>", format_lat_ms(qd1.p99_ms));
+            let _ = write!(
+                s,
+                "<p>4K QD1 P99: {}</p>",
+                format_optional_number(Some(qd1.p99_ms), format_lat_ms)
+            );
         }
         s.push_str("<p>Direct 4K response (low queue depth)</p><table><thead><tr><th>QD</th><th>P50</th><th>P99</th><th>Operations</th></tr></thead><tbody>");
         for probe in &report.disk.latency_4k {
@@ -620,8 +647,8 @@ fn render_disk_html(report: &ReportV1) -> String {
                 s,
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 probe.iodepth,
-                format_lat_ms(probe.p50_ms),
-                format_lat_ms(probe.p99_ms),
+                format_optional_number(Some(probe.p50_ms), format_lat_ms),
+                format_optional_number(Some(probe.p99_ms), format_lat_ms),
                 probe.operations
             );
         }
@@ -648,6 +675,7 @@ fn render_net_html(report: &ReportV1) -> String {
         for n in &report.network.nodes {
             let rtt = n
                 .rtt_ms
+                .filter(valid_reading)
                 .map(|v| format!("{v:.1} ms"))
                 .unwrap_or_else(|| "--".to_string());
             if throughput {
@@ -658,8 +686,8 @@ fn render_net_html(report: &ReportV1) -> String {
                 escape_html(net_region(n)),
                 escape_html(&n.provider),
                 crate::format::net_ip_label(n),
-                net_direction(n, n.send_mbps, n.send_failure),
-                net_direction(n, n.recv_mbps, n.recv_failure),
+                net_direction(n, n.send_mbps.filter(valid_reading), n.send_failure),
+                net_direction(n, n.recv_mbps.filter(valid_reading), n.recv_failure),
                 retr,
                 rtt,
                 escape_html(net_status(n))
@@ -722,7 +750,7 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         (
             "Cgroup CPU Quota",
             match e.cgroup_cpu_quota {
-                Some(q) => format!("{q:.2} vCPU"),
+                Some(q) => format_optional_number(Some(q), |q| format!("{q:.2} vCPU")),
                 None if s.virt.cpu_quota_unlimited() => "unlimited".into(),
                 None => "N/A".into(),
             },
@@ -773,17 +801,19 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
         (
             "Observer Overhead",
-            format_metric(e.observer_cpu_overhead_pct, true, |v| format!("{v:.4}%")),
+            format_metric(e.observer_cpu_overhead_pct, true, |v| {
+                format_optional_number(Some(v), |v| format!("{v:.4}%"))
+            }),
         ),
         (
             "Memory Bench",
             match (&report.memory, memory_status(report)) {
                 (_, Some(reason)) => reason.into(),
                 (Some(m), None) => format!(
-                    "R {:.2} / W {:.2} / C {:.2} GB/s | L1 {} / L2 {} / L3 {} / DRAM {}",
-                    m.seq_read_gbps,
-                    m.seq_write_gbps,
-                    m.seq_copy_gbps,
+                    "R {} / W {} / C {} GB/s | L1 {} / L2 {} / L3 {} / DRAM {}",
+                    decimal(m.seq_read_gbps, 2),
+                    decimal(m.seq_write_gbps, 2),
+                    decimal(m.seq_copy_gbps, 2),
                     memory_latency(m.l1_lat_ns),
                     memory_latency(m.l2_lat_ns),
                     memory_latency(m.l3_lat_ns),
@@ -807,11 +837,10 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         ),
     ];
     if s.os.as_deref() == Some("linux") {
-        let pressure = |metric| format_metric(metric, true, |value| format!("{value:.1}%"));
         rows.extend([
-            ("System CPU PSI", pressure(report.stability.psi_cpu_some_pct)),
-            ("System Mem PSI", pressure(report.stability.psi_mem_some_pct)),
-            ("System I/O PSI", pressure(report.stability.psi_io_some_pct)),
+            ("System CPU PSI", pct(report.stability.psi_cpu_some_pct)),
+            ("System Mem PSI", pct(report.stability.psi_mem_some_pct)),
+            ("System I/O PSI", pct(report.stability.psi_io_some_pct)),
         ]);
         if !e.redacted {
             rows.push((
@@ -827,7 +856,7 @@ fn render_envelope_rows(report: &ReportV1) -> String {
     if let Some(ratio) = report
         .cpu
         .scaling()
-        .filter(|v| !report.multi_core_capped() && v.is_finite())
+        .filter(|v| !report.multi_core_capped() && valid_reading(v))
     {
         rows.push(("CPU scaling", format!("{ratio:.2}x")));
     }

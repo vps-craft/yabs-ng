@@ -2,11 +2,53 @@ use super::*;
 use yabs_core::bench_model::{CpuBenchResult, MemoryBenchResult, NetworkBenchResult};
 
 fn number(value: Option<f64>, decimals: usize) -> String {
-    format_optional_number(value, |v| format!("{v:.decimals$}"))
+    value.map_or_else(|| "N/A".into(), |v| decimal(v, decimals))
 }
 
-fn scale(values: impl Iterator<Item = f64>) -> f64 {
-    values.filter(|v| v.is_finite()).fold(0.0, f64::max)
+// Switch to a labelled log scale when linear bars would be sub-pixel.
+// ln(1 + value/min) = ln(value) - ln(min) + ln(1 + min/value),
+// evaluated without overflowing the ratio even for subnormal inputs.
+struct Scale {
+    min: f64,
+    max: f64,
+}
+
+impl Scale {
+    fn new(values: impl Iterator<Item = f64>) -> Option<Self> {
+        let mut positive = values.filter(|v| v.is_finite() && *v > 0.0);
+        let first = positive.next()?;
+        Some(positive.fold(
+            Self {
+                min: first,
+                max: first,
+            },
+            |s, v| Self {
+                min: s.min.min(v),
+                max: s.max.max(v),
+            },
+        ))
+    }
+
+    fn wide(&self) -> bool {
+        self.max / 100.0 >= self.min
+    }
+
+    fn caption(&self) -> &'static str {
+        if self.wide() {
+            " · log(1 + value/min)"
+        } else {
+            ""
+        }
+    }
+
+    fn width(&self, value: f64) -> f64 {
+        if self.wide() {
+            let log = |v: f64| v.ln() - self.min.ln() + (self.min / v).ln_1p();
+            100.0 * (log(value) / log(self.max)).clamp(0.0, 1.0)
+        } else {
+            100.0 * (value / self.max)
+        }
+    }
 }
 
 // HTML labels stay selectable and reflow independently of SVG geometry.
@@ -17,19 +59,13 @@ struct Pair {
     detail: String,
 }
 
-fn bars(
-    title: &str,
-    keys: (&str, &str),
-    rows: Vec<Pair>,
-    decimals: usize,
-    transform: fn(f64) -> f64,
-) -> String {
-    let max = scale(rows.iter().flat_map(|r| [Some(r.a), r.b].into_iter().flatten()));
-    if max <= 0.0 {
+fn bars(title: &str, keys: (&str, &str), rows: Vec<Pair>, decimals: usize) -> String {
+    let Some(scale) = Scale::new(rows.iter().flat_map(|r| [Some(r.a), r.b].into_iter().flatten())) else {
         return String::new();
-    }
+    };
     let mut html = format!(
-        r#"<figure><figcaption>{title}</figcaption><div class="legend"><b>{}</b>"#,
+        r#"<figure><figcaption>{title}{}</figcaption><div class="legend"><b>{}</b>"#,
+        scale.caption(),
         keys.0
     );
     if rows.iter().any(|r| r.b.is_some()) {
@@ -37,6 +73,14 @@ fn bars(
     }
     html.push_str(r#"</div><div class="bars">"#);
     for r in rows {
+        if ![Some(r.a), r.b]
+            .into_iter()
+            .flatten()
+            .any(|v| v.is_finite() && v > 0.0)
+        {
+            // Keep zero-only measurements in the detailed table.
+            continue;
+        }
         let _ = write!(
             html,
             r#"<div class="pair"><span>{}</span><svg aria-hidden="true" viewBox="0 0 100 16" preserveAspectRatio="none">"#,
@@ -44,7 +88,7 @@ fn bars(
         );
         for (v, y, class) in [(Some(r.a), 1, "a"), (r.b, 9, "b")] {
             if let Some(v) = v.filter(|v| v.is_finite() && *v > 0.0) {
-                let width = transform(v) / transform(max) * 100.0;
+                let width = scale.width(v);
                 let _ = write!(
                     html,
                     r#"<rect class="{class}" y="{y}" width="{width:.2}" height="6"/>"#
@@ -71,7 +115,7 @@ pub(super) fn kernels(cpu: &CpuBenchResult) -> String {
                 .multi_score
                 .filter(|_| cpu.threads_used > 1 && k.single_score > 0.0)
                 .map(|multi| multi / k.single_score)
-                .filter(|n| n.is_finite());
+                .filter(valid_reading);
             Pair {
                 label: format!("{} · {}", k.category.short_label(), name.replace('_', " ")),
                 a: k.single_score,
@@ -80,23 +124,16 @@ pub(super) fn kernels(cpu: &CpuBenchResult) -> String {
             }
         })
         .collect();
-    bars(
-        "Kernel scores",
-        ("Single-core", "Multi-core"),
-        rows,
-        0,
-        std::convert::identity,
-    )
+    bars("Kernel scores", ("Single-core", "Multi-core"), rows, 0)
 }
 
 pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
     let mut html = String::new();
     let method = mem.method.as_ref();
-    if bandwidth {
+    let values = [mem.seq_read_gbps, mem.seq_write_gbps, mem.seq_copy_gbps];
+    if let Some(scale) = Scale::new(values.into_iter()).filter(|_| bandwidth) {
         let cv = method.and_then(|m| m.bandwidth_cv_pct);
         let mut panel = String::new();
-        let values = [mem.seq_read_gbps, mem.seq_write_gbps, mem.seq_copy_gbps];
-        let max = scale(values.into_iter());
         for (i, label) in ["Read", "Write", "Copy"].iter().enumerate() {
             let v = values[i];
             if !v.is_finite() || v <= 0.0 {
@@ -104,30 +141,36 @@ pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
             }
             let variation = cv
                 .map(|a| a[i])
-                .filter(|v| v.is_finite())
+                .filter(valid_reading)
                 .map_or_else(String::new, |p| format!(" · CV {p:.1}%"));
             let _ = write!(
                 panel,
-                r#"<div class="band"><strong>{label}</strong><span>{v:.2} GB/s{variation}</span></div><svg class="lane" aria-hidden="true" viewBox="0 0 100 5" preserveAspectRatio="none"><rect class="a" width="{:.2}" height="5"/></svg>"#,
-                100.0 * (v / max)
+                r#"<div class="band"><strong>{label}</strong><span>{} GB/s{variation}</span></div><svg class="lane" aria-hidden="true" viewBox="0 0 100 5" preserveAspectRatio="none"><rect class="a" width="{:.2}" height="5"/></svg>"#,
+                decimal(v, 2),
+                scale.width(v)
             );
         }
         if !panel.is_empty() {
             let _ = write!(
                 html,
-                "<figure><figcaption>Memory bandwidth</figcaption>{panel}</figure>"
+                "<figure><figcaption>Memory bandwidth{}</figcaption>{panel}</figure>",
+                scale.caption()
             );
         }
     }
     let mut points = Vec::new();
     if let Some(m) = method {
-        for p in &m.latency {
+        for p in m
+            .latency
+            .iter()
+            .filter(|p| p.latency_ns.is_finite() && p.latency_ns > 0.0)
+        {
             let region = memory_region(m.latency_region(p));
             let label = format!("{region} · {}", format_bytes(p.working_set_bytes));
             let info = format!(
-                "{:.2}–{:.2} ns · PMD THP {}",
-                p.min_latency_ns,
-                p.max_latency_ns,
+                "{}–{} ns · PMD THP {}",
+                number(Some(p.min_latency_ns), 2),
+                number(Some(p.max_latency_ns), 2),
                 thp_backing(p)
             );
             points.push((label, p.latency_ns, info));
@@ -159,13 +202,12 @@ pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
             })
         });
     }
-    points.retain(|(_, v, _)| v.is_finite() && *v > 0.0);
     if !points.is_empty() {
-        let max = scale(points.iter().map(|p| p.1.ln_1p()));
+        let max = points.iter().map(|p| p.1.ln_1p()).fold(0.0, f64::max);
         html.push_str(r#"<figure><figcaption>Pointer chase <small>log(1 + ns)</small></figcaption>"#);
         let mut prev = None;
         for (i, (key, ns, info)) in points.iter().enumerate() {
-            let x = 4.0 + 92.0 * ns.ln_1p() / max;
+            let x = 4.0 + 92.0 * (ns.ln_1p() / max);
             let mut step = String::new();
             if let Some(old) = prev {
                 let _ = write!(step, "M{old:.1} 0V20H{x:.1}");
@@ -182,8 +224,9 @@ pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
             }
             let _ = write!(
                 html,
-                r#"<circle class="a" cx="{x:.1}" cy="20" r="3"/></svg><div>{} <b>{ns:.2} ns</b><small>{}</small></div></div>"#,
+                r#"<circle class="a" cx="{x:.1}" cy="20" r="3"/></svg><div>{} <b>{} ns</b><small>{}</small></div></div>"#,
                 escape_html(key),
+                decimal(*ns, 2),
                 escape_html(info)
             );
             prev = Some(x);
@@ -214,19 +257,8 @@ pub(super) fn disk(report: &ReportV1) -> String {
             .collect()
     };
     grid(
-        bars(
-            "Throughput · MB/s",
-            ("Read", "Write"),
-            rows(false),
-            1,
-            std::convert::identity,
-        ) + &bars(
-            "Completion latency · ms · log(1 + ms)",
-            ("P50", "P99"),
-            rows(true),
-            3,
-            f64::ln_1p,
-        ),
+        bars("Throughput · MB/s", ("Read", "Write"), rows(false), 1)
+            + &bars("Completion latency · ms", ("P50", "P99"), rows(true), 3),
     )
 }
 
@@ -239,16 +271,16 @@ pub(super) fn grid(body: String) -> String {
 }
 
 pub(super) fn network(net: &NetworkBenchResult) -> String {
-    let max = scale(
+    let Some(scale) = Scale::new(
         net.nodes
             .iter()
             .flat_map(|n| [n.send_mbps, n.recv_mbps].into_iter().flatten()),
-    );
-    if max <= 0.0 {
+    ) else {
         return String::new();
-    }
-    let mut html = String::from(
-        r#"<figure><figcaption>Regional throughput · Mbps</figcaption><div class="legend"><b>Send ←</b><b>→ Receive</b><span>RTT · Retr(S/R)</span></div>"#,
+    };
+    let mut html = format!(
+        r#"<figure><figcaption>Regional throughput · Mbps{}</figcaption><div class="legend"><b>Send ←</b><b>→ Receive</b><span>RTT · Retr(S/R)</span></div>"#,
+        scale.caption(),
     );
     for n in &net.nodes {
         if ![n.send_mbps, n.recv_mbps]
@@ -258,8 +290,10 @@ pub(super) fn network(net: &NetworkBenchResult) -> String {
         {
             continue;
         }
-        let width =
-            |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0).unwrap_or_default() / max * 100.0;
+        let width = |v: Option<f64>| {
+            v.filter(|v| v.is_finite() && *v > 0.0)
+                .map_or(0.0, |v| scale.width(v))
+        };
         let left = width(n.send_mbps);
         let right = width(n.recv_mbps);
         let _ = write!(
@@ -280,7 +314,7 @@ pub(super) fn network(net: &NetworkBenchResult) -> String {
             [("Peak", n.retransmit_pct), ("", None)]
         };
         for (name, pct) in rates {
-            if let Some(v) = pct.filter(|v| v.is_finite()) {
+            if let Some(v) = pct.filter(valid_reading) {
                 let _ = write!(html, " <strong>{name} {v:.3}%</strong>");
             }
         }

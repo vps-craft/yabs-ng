@@ -27,6 +27,16 @@
     toast.textContent = message;
     timer = setTimeout(() => { toast.textContent = ''; }, 2600);
   }
+  // Expand audit evidence for printing and restore the reader's own choices.
+  let closed;
+  window.addEventListener('beforeprint', () => {
+    closed ??= document.querySelectorAll('details:not([open])');
+    for (const detail of closed) detail.open = true;
+  });
+  window.addEventListener('afterprint', () => {
+    for (const detail of closed ?? []) detail.open = false;
+    closed = null;
+  });
   for (const button of document.querySelectorAll('[data-copy]')) {
     button.onclick = async () => {
       const value = document.getElementById(button.dataset.copy).textContent;
@@ -36,14 +46,17 @@
       } catch {
         fallback.value = value;
         fallback.hidden = false;
-        fallback.focus();
+        fallback.focus({ preventScroll: true });
         fallback.select();
         fallback.setSelectionRange(0, value.length);
         let copied = false;
         try { copied = document.execCommand('copy'); } catch {}
-        if (!copied) return notice('Select and copy the card below.');
+        if (!copied) {
+          fallback.scrollIntoView({ block: 'nearest' });
+          return notice('Copy the selected card manually.');
+        }
         fallback.hidden = true;
-        button.focus();
+        button.focus({ preventScroll: true });
       }
       notice(button.dataset.copy + ' card copied');
     };
