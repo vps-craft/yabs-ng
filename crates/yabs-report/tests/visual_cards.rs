@@ -270,3 +270,108 @@ fn very_small_measurements_survive_in_cards_and_legacy_peak_labels() {
     }
     assert!(render_html(&r).contains("Peak 1.00e-4%"));
 }
+
+#[test]
+fn disk_os_reason_is_escaped_outside_translatable_text() {
+    use yabs_core::bench_model::DiskEngineTier;
+
+    let mut r = report();
+    let reason = "Read-only file system: No space left, failed ok";
+    r.disk.engine_fallback_reason = Some(reason.into());
+    for block in &mut r.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::NativeMt);
+    }
+    for (direct, target) in [(true, "native-direct-mt"), (false, "native-buffered-mt")] {
+        r.disk.direct_io_effective = direct;
+        let html = render_html(&r);
+        assert!(html.contains(&format!(
+            "Fallback: {target} from native-io_uring (<span>{reason}</span>)</p>"
+        )));
+    }
+    for block in &mut r.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::FioAsync);
+    }
+    r.disk.engine_fallback_reason = Some("failed </span><script>Read</script>".into());
+    let html = render_html(&r);
+    assert!(html.contains(" · <span>failed &lt;/span&gt;&lt;script&gt;Read&lt;/script&gt;</span></p>"));
+}
+
+#[test]
+fn embedded_catalog_matches_real_metric_and_score_labels() {
+    use yabs_core::bench_model::{Confidence, StageExecution, StageState};
+    use yabs_core::metric::UnavailReason;
+    use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK};
+
+    let mut r = report();
+    r.cpu.confidence = Some(Confidence::Noisy);
+    r.verdict.scorecard.network = SubScore {
+        grade: Grade::Na,
+        health: HealthStatus::Watch,
+        detail: UNVERIFIED_NETWORK.into(),
+    };
+    for (stage, state) in [
+        ("preflight", StageState::Skipped),
+        ("network", StageState::BudgetCapped),
+    ] {
+        r.timings.stages.push(StageExecution {
+            stage: stage.into(),
+            state,
+            elapsed_ms: 0,
+        });
+    }
+    let html = render_html(&r);
+    for entry in [
+        "Noisy|波动较大",
+        "UNVERIFIED|未验证",
+        "skip|跳过",
+        "(capped)|（已达时限）",
+    ] {
+        assert!(html.contains(entry), "{entry}");
+    }
+    for reason in [
+        UnavailReason::KernelUnexposed,
+        UnavailReason::UnsupportedPlatform,
+        UnavailReason::ReadFailed,
+        UnavailReason::InvalidData,
+        UnavailReason::CounterReset,
+        UnavailReason::InsufficientSamples,
+        UnavailReason::NoCpuQuota,
+        UnavailReason::InsufficientMemory,
+        UnavailReason::InsufficientDiskSpace,
+        UnavailReason::BudgetExceeded,
+        UnavailReason::NotApplicable,
+    ] {
+        r.stability.psi_cpu_some_pct = Metric::Unavailable(reason);
+        let html = render_html(&r);
+        let label = html
+            .split_once("<th>System CPU PSI</th><td class=\"mono\">N/A (")
+            .unwrap()
+            .1
+            .split_once(")</td>")
+            .unwrap()
+            .0;
+        assert!(html.contains(&format!("{label}|")), "{reason:?}: {label}");
+    }
+}
+
+#[test]
+fn cards_use_singular_thread_and_omit_only_invalid_memory_readings() {
+    let mut r = report();
+    r.system.cpu.available_cpus.clear();
+    r.cpu.threads_used = 1;
+    for (copy, dram) in [
+        (f64::INFINITY, 70.0),
+        (42.0, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+    ] {
+        let m = r.memory.as_mut().unwrap();
+        m.seq_copy_gbps = copy;
+        m.dram_lat_ns = Some(dram);
+        for card in [render_markdown_card(&r), render_bbcode_card(&r)] {
+            assert!(card.contains(" · 1 thread · "));
+            assert!(!card.contains("1 threads") && !card.contains("Copy N/A") && !card.contains("DRAM N/A"));
+            assert_eq!(card.contains("Copy 42.0 GB/s"), copy.is_finite());
+            assert_eq!(card.contains("DRAM 70.0 ns"), dram.is_finite());
+        }
+    }
+}

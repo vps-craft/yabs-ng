@@ -3,12 +3,14 @@ import base64
 import hashlib
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +114,10 @@ class VisualReport(unittest.TestCase):
             self.assertTrue(key.strip() and value.strip())
             self.assertNotIn(key, keys)
             keys.add(key)
+        self.assertTrue({"Low", "budget exceeded"}.isdisjoint(keys))
+        tiers = {"Upper Mid-Range", "Entry-Level", "Constrained", "Low-End / Legacy",
+                 "Mid-Range / Balanced", "High-End / Performance", "Flagship / Extreme"}
+        self.assertTrue(tiers <= keys)
         html = self.check_page((ROOT / "schema/fixtures/linux-kvm.json").read_bytes())
         self.assertIn('<html lang="en">', html)
         self.assertEqual(html.count('<button '), 4)
@@ -119,20 +125,55 @@ class VisualReport(unittest.TestCase):
         for label in ["处理器", "系统内核 / 架构", "指针追逐", "复制 Markdown 卡片", "复制 BBCode 卡片"]:
             self.assertIn(label, html)
 
+    def test_browser_requirement_with_missing_dependencies(self):
+        with mock.patch.object(shutil, "which", return_value=None):
+            for flag, error in [("1", AssertionError), ("0", unittest.SkipTest)]:
+                with mock.patch.dict(os.environ, YABS_REQUIRE_BROWSER=flag):
+                    with self.assertRaisesRegex(error, "Playwright"):
+                        self.test_offline_chromium()
+
     def test_offline_chromium(self):
         probe = "require('node:fs').accessSync(require('playwright').chromium.executablePath())"
         if not shutil.which("node") or subprocess.run(
                 ["node", "-e", probe], cwd=ROOT / "ops", capture_output=True).returncode:
-            self.skipTest("Install Node Playwright and Chromium for offline browser coverage")
+            message = "Install Node Playwright and Chromium for offline browser coverage"
+            if os.environ.get("YABS_REQUIRE_BROWSER") == "1":
+                self.fail(message)
+            self.skipTest(message)
         report = json.loads((ROOT / "schema/fixtures/linux-kvm.json").read_bytes())
         report["system"]["cpu"]["model_name"] = "Processor Read <svg onload=alert(1)>"
         report["system"]["host"]["hostname"] = "PRIVATE"
+        report["disk"]["engine_fallback_reason"] = "Read-only file system: No space left, failed ok"
+        for block in report["disk"]["blocks"]:
+            block["engine_tier"] = "NativeMt"
+        report["cpu"]["confidence"] = "Noisy"
+        report["verdict"]["scorecard"]["network"].update(
+            health="Watch", grade="-", detail="Public test endpoints unreachable")
+        report["timings"]["stages"] = [
+            dict(stage="preflight", state="skipped", elapsed_ms=0),
+            dict(stage="network", state="budget_capped", elapsed_ms=37200),
+        ]
+        for group, key, reason in [
+            ("stability", "psi_cpu_some_pct", "invalid_data"),
+            ("stability", "psi_mem_some_pct", "insufficient_memory"),
+            ("stability", "psi_io_some_pct", "insufficient_disk_space"),
+            ("stability", "avg_steal_pct", "counter_reset"),
+            ("envelope", "observer_cpu_overhead_pct", "no_cpu_quota"),
+            ("disk", "psi_io_some_pct", "budget_exceeded"),
+        ]:
+            report[group][key] = dict(state="unavailable", value=reason)
         report["network"]["nodes"][0].update(region="Read", provider="Network")
         report["verdict"]["warnings"].append("PRIVATE /Users/test delete_token")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "offline.html"
             path.write_text(self.check_page(json.dumps(report).encode()), encoding="utf-8")
-            subprocess.run(["node", ROOT / "ops/check_report_browser.cjs", path], check=True, timeout=90)
+            # A one-thread sample intentionally lacks the multi-worker radar.
+            report["cpu"]["threads_used"] = 1
+            report["system"]["cpu"]["available_cpus"] = []
+            single = path.with_name("single.html")
+            report["verdict"]["tier_name"] = "Upper Mid-Range"
+            single.write_text(self.check_page(json.dumps(report).encode()), encoding="utf-8")
+            subprocess.run(["node", ROOT / "ops/check_report_browser.cjs", path, single], check=True, timeout=90)
 
     def test_all_archived_reports(self):
         paths = [p for folder in ["schema/fixtures", "crates/yabs-core/tests/compat_fixtures",

@@ -343,16 +343,22 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
     }
 }
 
-pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
-    let reason = disk.engine_fallback_reason.as_deref()?;
+pub(crate) fn disk_fallback_prefix(disk: &DiskBenchResult) -> Option<&'static str> {
     let engine = disk.result_engine();
     let used_mt = disk.blocks.iter().any(|block| block.engine_tier == Some(DiskEngineTier::NativeMt))
         || (!disk.blocks.is_empty() && engine.starts_with("native-direct-mt"));
-    Some(if used_mt {
-        let target = if disk.direct_io_effective { "native-direct-mt" } else { "native-buffered-mt" };
-        format!("Fallback: {target} from native-io_uring ({reason})")
+    used_mt.then_some(if disk.direct_io_effective {
+        "Fallback: native-direct-mt from native-io_uring"
     } else {
-        reason.into()
+        "Fallback: native-buffered-mt from native-io_uring"
+    })
+}
+
+pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
+    let reason = disk.engine_fallback_reason.as_deref()?;
+    Some(match disk_fallback_prefix(disk) {
+        Some(prefix) => format!("{prefix} ({reason})"),
+        None => reason.into(),
     })
 }
 

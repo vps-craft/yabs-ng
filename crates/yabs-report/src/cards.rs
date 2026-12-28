@@ -1,6 +1,6 @@
 //! Public cards are a projection, never a redaction of a rendered report.
 //! Only numeric observations, enum labels and fixed vocabulary may leave here.
-use crate::format::{decimal, format_bytes, memory_status, valid_reading};
+use crate::format::{decimal, format_bytes, format_threads, memory_status, valid_reading};
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
 use yabs_core::rating::{HealthStatus, SubScore, Tier};
@@ -33,10 +33,10 @@ fn measurements(report: &ReportV1) -> [String; 4] {
     let cpu = format!("{scale} SC {single} / MC {multi}");
     let mut mem = Vec::new();
     if let Some(m) = &report.memory {
-        if memory_status(report).is_none() && m.seq_copy_gbps > 0.0 {
+        if memory_status(report).is_none() && valid_reading(&m.seq_copy_gbps) && m.seq_copy_gbps > 0.0 {
             mem.push(format!("Copy {}", reading(Some(m.seq_copy_gbps), " GB/s")));
         }
-        if let Some(ns) = m.dram_lat_ns.filter(|v| *v > 0.0) {
+        if let Some(ns) = m.dram_lat_ns.filter(|v| valid_reading(v) && *v > 0.0) {
             mem.push(format!("DRAM {}", reading(Some(ns), " ns")));
         }
     }
@@ -145,7 +145,7 @@ fn card(report: &ReportV1, bb: bool) -> String {
     .unwrap_or("CPU");
     let cpus = system.cpu.available_cpus.len();
     let count = if cpus == 0 {
-        format!("{} threads", report.cpu.threads_used)
+        format_threads(report.cpu.threads_used)
     } else {
         format!("{cpus} vCPU")
     };

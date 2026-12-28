@@ -28,6 +28,7 @@ Best fit|适用场景
 PASS|通过
 WARN|告警
 WATCH|关注
+UNVERIFIED|未验证
 NOTE|提示
 SKIP|跳过
 SKIPPED|已跳过
@@ -61,7 +62,12 @@ unsupported platform|平台不支持
 permission denied|权限不足
 not exposed|未提供
 not available|不可用
-budget exceeded|超出预算
+wall-clock budget reached|已达墙钟时间上限
+invalid data|数据无效
+counter reset|计数器已重置
+no CPU quota|无 CPU 配额
+insufficient memory|内存不足
+insufficient disk space|磁盘空间不足
 Stability telemetry|稳定性遥测
 Throughput · axis|吞吐量 · 纵轴
 %Steal · peak|抢占率 · 峰值
@@ -118,6 +124,8 @@ rejected|已拒绝
 Disk I/O|磁盘 I/O
 during disk test|磁盘测试期间
 depth varies by workload|队列深度随负载变化
+Fallback: native-direct-mt from native-io_uring|从 native-io_uring 回退至 native-direct-mt
+Fallback: native-buffered-mt from native-io_uring|从 native-io_uring 回退至 native-buffered-mt
 Direct-IO ON|直接 I/O 已开启
 Direct-IO OFF|直接 I/O 已关闭
 Profile|负载配置
@@ -189,6 +197,8 @@ Mitigations Digest|漏洞缓解摘要哈希
 Observer Overhead|观测开销
 Memory Bench|内存测试
 Stage Timings|各阶段耗时
+skip|跳过
+(capped)|（已达时限）
 External Tools|外部工具
 System CPU PSI|系统 CPU PSI
 System Mem PSI|系统内存 PSI
@@ -212,6 +222,13 @@ Kernel Mitigation|内核漏洞缓解措施
 CPU Single Warm-up / Measured|单核预热 / 测量
 CPU Multi Warm-up / Measured|多核预热 / 测量
 Generated locally by YABS-NG · Self-contained audit report · Compare with|YABS-NG 本地生成 · 独立审计报告 · 对比命令
+Entry-Level|入门级
+Constrained|受限
+Upper Mid-Range|中高端
+Low-End / Legacy|入门 / 传统型
+Mid-Range / Balanced|中端 / 均衡型
+High-End / Performance|高端 / 性能型
+Flagship / Extreme|旗舰 / 极致型
 Low-End|入门
 Mid-Range|中端
 High-End|高端
@@ -260,7 +277,7 @@ Multi CV|多核 CV
 Confidence:|置信度：
 High|高
 Moderate|中
-Low|低
+Noisy|波动较大
 Total|总计
 Preflight|预检
 Yes|是

@@ -2,7 +2,7 @@ mod charts;
 mod telemetry;
 
 use crate::format::{
-    cpu_score_text, cpu_topology, cpu_window_title, decimal, disk_fallback_note, disk_random_mix,
+    cpu_score_text, cpu_topology, cpu_window_title, decimal, disk_fallback_prefix, disk_random_mix,
     escape_html, execution_phases, format_bw_mbps, format_bytes, format_duration_ms, format_iops,
     format_lat_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency,
     memory_latency_step, memory_region, memory_status, net_direction, net_note, net_region, net_status,
@@ -103,21 +103,6 @@ pub fn render_html(report: &ReportV1) -> String {
                 .skipped_reason
                 .as_deref()
                 .is_some_and(|reason| reason.starts_with("skipped")));
-    let disk_title = if disk_skipped {
-        "SKIPPED".into()
-    } else {
-        let mut title = format!(
-            "{} · {} · System I/O PSI {} (during disk test)",
-            report.disk.result_engine(),
-            report.disk.queue_depth,
-            pct(report.disk.psi_io_some_pct),
-        );
-        if let Some(note) = disk_fallback_note(&report.disk) {
-            let _ = write!(title, " · {note}");
-        }
-        title
-    };
-
     let profile_badge = profile_badge(report, &resolve_run_profile(report), true);
     let multi_capped = report.multi_core_capped();
     let single_capped = report.cpu_budget_capped() && cpu.single_core_score <= 0.0;
@@ -217,11 +202,24 @@ pub fn render_html(report: &ReportV1) -> String {
             "<details><summary>Disk I/O · SKIPPED</summary>{disk_section}</details>"
         );
     } else {
+        let disk = &report.disk;
         let _ = write!(
             disk_html,
-            r#"<section class="card"><h2>Disk I/O</h2><p data-ui>{}</p>{disk_section}</section>"#,
-            escape_html(&disk_title)
+            r#"<section class="card"><h2>Disk I/O</h2><p data-ui>{} · {} · System I/O PSI {} (during disk test)"#,
+            escape_html(disk.result_engine()),
+            escape_html(&disk.queue_depth),
+            escape_html(&pct(disk.psi_io_some_pct)),
         );
+        if let Some(reason) = &disk.engine_fallback_reason {
+            // Only direct text nodes of data-ui are localized. Keep OS diagnostics verbatim.
+            let reason = escape_html(reason);
+            if let Some(prefix) = disk_fallback_prefix(disk) {
+                let _ = write!(disk_html, " · {prefix} (<span>{reason}</span>)");
+            } else {
+                let _ = write!(disk_html, " · <span>{reason}</span>");
+            }
+        }
+        let _ = write!(disk_html, "</p>{disk_section}</section>");
     }
     let net_html = if report.network.offline_skipped {
         format!("<details><summary>Network · SKIPPED</summary>{net_section}</details>")

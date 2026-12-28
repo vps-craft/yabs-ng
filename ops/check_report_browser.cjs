@@ -55,9 +55,19 @@ async function verify(page) {
       ['Stability telemetry','稳定性遥测'], ['Pointer chase','指针追逐'], ['CPU health','CPU 健康状态'],
       ['Block measurements','分块测量明细'], ['Regional throughput','各区域吞吐量'],
       ['Mitigations Digest','漏洞缓解摘要哈希'], ['Provider','服务商'],
+      ['Noisy','波动较大'], ['UNVERIFIED','未验证'], ['Preflight skip','预检 跳过'],
+      ['(capped)','（已达时限）'], ['Base Tier · Mid-Range / Balanced','基础档位 · 中端 / 均衡型'],
+      ['invalid data','数据无效'], ['counter reset','计数器已重置'], ['no CPU quota','无 CPU 配额'],
+      ['insufficient memory','内存不足'], ['insufficient disk space','磁盘空间不足'],
+      ['wall-clock budget reached','已达墙钟时间上限'],
     ]) assert(text.includes(pair[Number(zh)]), pair);
     assert(text.includes('Processor Read <svg onload=alert(1)>'));
     assert(text.includes('Read · Network'));
+    const reason = 'Read-only file system: No space left, failed ok';
+    const prefix = zh ? '从 native-io_uring 回退至 native-direct-mt' : 'Fallback: native-direct-mt from native-io_uring';
+    const disk = page.locator('p[data-ui]').filter({hasText:prefix});
+    assert.equal(await disk.locator('span').textContent(), reason);
+    assert((await disk.textContent()).endsWith(prefix+' ('+reason+')'));
     assert.equal(await page.locator('.nodes td:nth-child(2)').first().getAttribute('data-label'),
                  zh ? '服务商' : 'Provider');
     for (const theme of ['light', 'dark']) {
@@ -105,6 +115,7 @@ async function verify(page) {
         const copied = await page.evaluate(() => window.copied);
         assert.equal(copied, await page.textContent('#'+id));
         assert(copied.includes(zh ? '单核 1850' : 'SC 1850'));
+        assert(!copied.includes('Read-only file system'));
         assert(copied.includes(zh ? '告警' : 'WARN'));
         assert(!/alert\(|PRIVATE|delete_token|\/Users\/|onload=/.test(copied));
         assert.equal(await page.textContent('#toast'), id+(zh ? ' 卡片已复制' : ' card copied'));
@@ -129,6 +140,14 @@ async function verify(page) {
   await page.click('[data-copy=Markdown]');
   assert.equal(await page.inputValue('#manual'), await page.textContent('#Markdown'));
   assert.match(await page.textContent('#toast'), /手动复制/);
+  await page.goto(pathToFileURL(process.argv[3]).href);
+  for (const zh of [false, true]) {
+    if (zh) await page.click('#language');
+    assert.equal(await page.textContent('main>details>p'), zh ? '基础档位 · 中高端' : 'Base Tier · Upper Mid-Range');
+    for (const id of cards) {
+      assert((await page.textContent('#'+id)).includes(zh ? ' · 1 线程 · ' : ' · 1 thread · '));
+    }
+  }
   assert.deepEqual(errors, []);
 }
 
