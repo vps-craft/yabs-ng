@@ -56,7 +56,7 @@ fn measurements(report: &ReportV1) -> [String; 4] {
         .iter()
         .find(|p| p.iodepth == 1 && valid_reading(&p.p99_ms))
     {
-        disk.push(format!("QD1 P99 {:.2} ms", p.p99_ms));
+        disk.push(format!("QD1 P99 {} ms", decimal(p.p99_ms, 2)));
     }
     if report.disk.host_cache_suspected == Some(true) {
         disk.push("Possible writeback cache".into());
@@ -86,7 +86,7 @@ fn measurements(report: &ReportV1) -> [String; 4] {
         .filter(valid_reading)
         .reduce(f64::min)
     {
-        net.push(format!("Min RTT {rtt:.1} ms"));
+        net.push(format!("Min RTT {} ms", decimal(rtt, 1)));
     }
     if let Some(pct) = nodes
         .iter()
@@ -94,7 +94,7 @@ fn measurements(report: &ReportV1) -> [String; 4] {
         .filter(valid_reading)
         .reduce(f64::max)
     {
-        net.push(format!("Peak retr {pct:.2}%"));
+        net.push(format!("Peak retr {}%", decimal(pct, 2)));
     }
     [cpu, mem.join(", "), disk.join(", "), net.join(", ")]
 }

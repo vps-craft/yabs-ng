@@ -177,3 +177,96 @@ fn untrusted_text_is_not_a_card_or_script_template() {
         }
     }
 }
+
+#[test]
+fn fallback_scores_preserve_host_bucket_counts_and_valid_steal() {
+    let mut r = report();
+    r.cpu.method = Some(CpuMethod {
+        multi_window_ms: 600,
+        multi_slice_scores: vec![1000.0, 1100.0],
+        ..Default::default()
+    });
+    r.telemetry_series.truncate(1);
+    let p = &mut r.telemetry_series[0];
+    p.sample_count = Some(147);
+    p.ops_score = Metric::default();
+    p.peak_steal_pct = Some(f64::NAN);
+    p.steal_pct = Metric::Measured(8.0);
+    let html = render_html(&r);
+    assert_eq!(html.matches("Telemetry Chart").count(), 2);
+    assert!(html.contains("Samples: 2</small>"));
+    assert!(html.contains("Samples: 147</small>"));
+    assert!(html.contains("peak 8.00%"));
+}
+
+#[test]
+fn dense_ticks_are_separated_and_frequency_gaps_are_not_interpolated() {
+    let mut r = report();
+    r.telemetry_series.truncate(3);
+    for (index, p) in r.telemetry_series.iter_mut().enumerate() {
+        p.elapsed_ms = u64::MAX - 2 + index as u64;
+        p.avg_freq_mhz = if index == 1 {
+            Metric::default()
+        } else {
+            Metric::Measured(2000)
+        };
+    }
+    let html = render_html(&r);
+    assert!(html.contains("Sample order · Samples: 3"));
+    for x in ["12.0", "240.0", "468.0"] {
+        assert!(html.contains(&format!("cx=\"{x}\"")));
+    }
+    let freq = html
+        .split_once("Frequency in MHz")
+        .unwrap()
+        .1
+        .split_once("</svg>")
+        .unwrap()
+        .0;
+    assert!(freq.contains("M12.0,13.0") && freq.contains("M468.0,13.0"));
+    assert!(!freq.contains('L'));
+}
+
+#[test]
+fn partial_cache_details_still_show_the_other_summary_tiers() {
+    let mut r = report();
+    let m = r.memory.as_mut().unwrap();
+    let method = m.method.as_mut().unwrap();
+    method.cache.l1d_bytes = Some(32 * 1024);
+    let mut l1 = method.latency[0].clone();
+    l1.working_set_bytes = 16 * 1024;
+    l1.region = Some(yabs_core::bench_model::MemoryRegion::L1);
+    l1.latency_ns = 1.2;
+    l1.min_latency_ns = 1.1;
+    l1.max_latency_ns = 1.3;
+    method.latency.insert(0, l1);
+    let html = render_html(&r);
+    let ladder = html
+        .split_once("Pointer chase")
+        .unwrap()
+        .1
+        .split_once("</figure>")
+        .unwrap()
+        .0;
+    assert_eq!(ladder.matches("class=\"steps\"").count(), 4);
+    assert_eq!(ladder.matches("Summary").count(), 2);
+    assert!(ladder.contains("L2 <b>5.10 ns</b>"));
+    assert!(ladder.contains("LLC <b>"));
+}
+
+#[test]
+fn very_small_measurements_survive_in_cards_and_legacy_peak_labels() {
+    let mut r = report();
+    r.disk.latency_4k[0].p99_ms = 0.001;
+    r.network.nodes.truncate(1);
+    let node = &mut r.network.nodes[0];
+    node.rtt_ms = Some(0.001);
+    node.send_retransmit_pct = Some(-1.0);
+    node.retransmit_pct = Some(0.0001);
+    for card in [render_markdown_card(&r), render_bbcode_card(&r)] {
+        assert!(card.contains("Min RTT 1.00e-3 ms"));
+        assert!(card.contains("QD1 P99 1.00e-3 ms"));
+        assert!(card.contains("Peak retr 1.00e-4%"));
+    }
+    assert!(render_html(&r).contains("Peak 1.00e-4%"));
+}

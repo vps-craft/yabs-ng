@@ -1,5 +1,5 @@
 use super::*;
-use yabs_core::bench_model::{CpuBenchResult, MemoryBenchResult, NetworkBenchResult};
+use yabs_core::bench_model::{CpuBenchResult, MemoryBenchResult, MemoryRegion, NetworkBenchResult};
 
 fn number(value: Option<f64>, decimals: usize) -> String {
     value.map_or_else(|| "N/A".into(), |v| decimal(v, decimals))
@@ -142,7 +142,7 @@ pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
             let variation = cv
                 .map(|a| a[i])
                 .filter(valid_reading)
-                .map_or_else(String::new, |p| format!(" · CV {p:.1}%"));
+                .map_or_else(String::new, |p| format!(" · CV {}%", decimal(p, 1)));
             let _ = write!(
                 panel,
                 r#"<div class="band"><strong>{label}</strong><span>{} GB/s{variation}</span></div><svg class="lane" aria-hidden="true" viewBox="0 0 100 5" preserveAspectRatio="none"><rect class="a" width="{:.2}" height="5"/></svg>"#,
@@ -165,48 +165,55 @@ pub(super) fn memory(mem: &MemoryBenchResult, bandwidth: bool) -> String {
             .iter()
             .filter(|p| p.latency_ns.is_finite() && p.latency_ns > 0.0)
         {
-            let region = memory_region(m.latency_region(p));
-            let label = format!("{region} · {}", format_bytes(p.working_set_bytes));
+            let region = m.latency_region(p);
+            let label = format!(
+                "{} · {}",
+                memory_region(region),
+                format_bytes(p.working_set_bytes)
+            );
             let info = format!(
                 "{}–{} ns · PMD THP {}",
                 number(Some(p.min_latency_ns), 2),
                 number(Some(p.max_latency_ns), 2),
                 thp_backing(p)
             );
-            points.push((label, p.latency_ns, info));
+            points.push((region, label, p.latency_ns, info));
         }
     }
-    // Older reports may provide cache medians but only a detailed DRAM point.
-    if points.len() <= 1 {
-        for (key, v) in [
-            ("L1d", mem.l1_lat_ns),
-            ("L2", mem.l2_lat_ns),
-            ("LLC", mem.l3_lat_ns),
-            ("DRAM", mem.dram_lat_ns),
-        ] {
-            if let Some(ns) = v.filter(|v| *v > 0.0 && v.is_finite()) {
-                if !points.iter().any(|(label, _, _)| label.starts_with(key)) {
-                    points.push((key.to_string(), ns, "Summary".into()));
-                }
+    // Old or partially sampled reports may contain any subset of the tiers.
+    // Prefer the actual samples and fill only missing tiers with their medians.
+    let detailed = points.len();
+    for (tier, median) in [
+        (MemoryRegion::L1, mem.l1_lat_ns),
+        (MemoryRegion::L2, mem.l2_lat_ns),
+        (MemoryRegion::Llc, mem.l3_lat_ns),
+        (MemoryRegion::Dram, mem.dram_lat_ns),
+    ] {
+        if let Some(ns) = median.filter(|v| v.is_finite() && *v > 0.0) {
+            if !points.iter().any(|p| p.0 == Some(tier)) {
+                let label = if tier == MemoryRegion::Dram {
+                    "DRAM"
+                } else {
+                    memory_region(Some(tier))
+                };
+                points.push((Some(tier), label.into(), ns, "Summary".into()));
             }
         }
     }
-    if points.iter().any(|p| p.2 == "Summary") {
-        points.sort_by_key(|p| {
-            p.0.split_whitespace().next().map_or(4, |name| match name {
-                "L1d" => 0,
-                "L2" => 1,
-                "LLC" => 2,
-                "DRAM" => 3,
-                _ => 4,
-            })
+    if points.len() > detailed {
+        points.sort_by_key(|p| match p.0 {
+            Some(MemoryRegion::L1) => 0,
+            Some(MemoryRegion::L2) => 1,
+            Some(MemoryRegion::Llc) => 2,
+            Some(MemoryRegion::Dram) => 3,
+            None => 4,
         });
     }
     if !points.is_empty() {
-        let max = points.iter().map(|p| p.1.ln_1p()).fold(0.0, f64::max);
+        let max = points.iter().map(|p| p.2.ln_1p()).fold(0.0, f64::max);
         html.push_str(r#"<figure><figcaption>Pointer chase <small>log(1 + ns)</small></figcaption>"#);
         let mut prev = None;
-        for (i, (key, ns, info)) in points.iter().enumerate() {
+        for (i, (_, key, ns, info)) in points.iter().enumerate() {
             let x = 4.0 + 92.0 * (ns.ln_1p() / max);
             let mut step = String::new();
             if let Some(old) = prev {
@@ -304,10 +311,13 @@ pub(super) fn network(net: &NetworkBenchResult) -> String {
             number(n.send_mbps, 1),
             100.0 - left,
             number(n.recv_mbps, 1),
-            format_optional_number(n.rtt_ms, |r| format!("{r:.1} ms")),
+            format_optional_number(n.rtt_ms, |r| format!("{} ms", decimal(r, 1))),
             crate::format::net_retransmits(n)
         );
-        let directional = n.send_retransmit_pct.is_some() || n.recv_retransmit_pct.is_some();
+        let directional = [n.send_retransmit_pct, n.recv_retransmit_pct]
+            .into_iter()
+            .flatten()
+            .any(|v| valid_reading(&v));
         let rates = if directional {
             [("S", n.send_retransmit_pct), ("R", n.recv_retransmit_pct)]
         } else {
@@ -315,7 +325,7 @@ pub(super) fn network(net: &NetworkBenchResult) -> String {
         };
         for (name, pct) in rates {
             if let Some(v) = pct.filter(valid_reading) {
-                let _ = write!(html, " <strong>{name} {v:.3}%</strong>");
+                let _ = write!(html, " <strong>{name} {}%</strong>", decimal(v, 3));
             }
         }
         if n.retransmit_scope.as_deref() == Some("steady_state") {

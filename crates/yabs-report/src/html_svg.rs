@@ -397,8 +397,11 @@ fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Opt
             let window = &series[i * len / points..(i + 1) * len / points];
             let peak_steal = window
                 .iter()
-                .filter_map(TelemetryPoint::peak_steal)
-                .filter(valid_reading)
+                .filter_map(|p| {
+                    p.peak_steal_pct
+                        .filter(valid_reading)
+                        .or_else(|| p.steal_pct.value().filter(valid_reading))
+                })
                 .reduce(f64::max);
             let (mean, interval) = window
                 .iter()
