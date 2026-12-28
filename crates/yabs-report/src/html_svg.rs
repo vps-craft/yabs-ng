@@ -152,7 +152,10 @@ pub fn render_html(report: &ReportV1) -> String {
         &[("", pct(st.sustained_p95_floor_drop_pct))],
     );
     let result_link = cpu.result_url.as_deref().map_or_else(String::new, |url| {
-        format!("<p>Official Geekbench result · {}</p>", official_result_link(url))
+        format!(
+            "<p data-ui>Official Geekbench result · {}</p>",
+            official_result_link(url)
+        )
     });
     let cpu_kernels = render_cpu_kernels(cpu);
     let mut preflight_notes = String::new();
@@ -195,9 +198,14 @@ pub fn render_html(report: &ReportV1) -> String {
         ),
     ] {
         if !value.is_empty() {
+            let ui = if matches!(name, "Memory" | "Storage") {
+                " data-ui"
+            } else {
+                ""
+            };
             let _ = write!(
                 facts,
-                "<div><dt>{name}</dt><dd>{}</dd></div>",
+                "<div><dt>{name}</dt><dd{ui}>{}</dd></div>",
                 escape_html(&value)
             );
         }
@@ -211,7 +219,7 @@ pub fn render_html(report: &ReportV1) -> String {
     } else {
         let _ = write!(
             disk_html,
-            r#"<section class="card"><h2>Disk I/O</h2><p>{}</p>{disk_section}</section>"#,
+            r#"<section class="card"><h2>Disk I/O</h2><p data-ui>{}</p>{disk_section}</section>"#,
             escape_html(&disk_title)
         );
     }
@@ -323,7 +331,19 @@ fn render_template(values: &[(&str, &str)]) -> String {
             break;
         };
         html.push_str(literal);
-        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+        if key == "ZH" {
+            // The catalog follows the English page and both allowlisted cards.
+            // Ship only relevant labels. Never derive translation keys from report data.
+            let mut catalog = String::new();
+            for entry in include_str!("templates/zh.txt").lines() {
+                let (en, _) = entry.split_once('|').expect("English|Chinese label");
+                if html.contains(&escape_html(en)) {
+                    catalog.push_str(entry);
+                    catalog.push('\n');
+                }
+            }
+            html.push_str(&escape_html(&catalog));
+        } else if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
             html.push_str(value);
         }
         template = rest;
@@ -519,7 +539,7 @@ fn render_memory_html(report: &ReportV1) -> String {
     } else {
         let _ = write!(
             body,
-            "<p>{} · {} per array · {}</p>",
+            "<p data-ui>{} · {} per array · {}</p>",
             format_threads(mem.threads_used),
             mem.method.as_ref().map_or_else(
                 || format!("{} MiB", mem.buffer_mb),
@@ -532,7 +552,7 @@ fn render_memory_html(report: &ReportV1) -> String {
     if let Some(method) = &mem.method {
         let _ = write!(
             body,
-            "<p>Allocation budget {} · Array target {} · DRAM target {}</p>",
+            "<p data-ui>Allocation budget {} · Array target {} · DRAM target {}</p>",
             format_bytes(method.allocation_budget_bytes),
             method
                 .bandwidth_target_array_bytes
@@ -540,7 +560,7 @@ fn render_memory_html(report: &ReportV1) -> String {
             format_bytes(method.dram_target_bytes)
         );
         if !method.latency.is_empty() {
-            body.push_str("<details><summary>Latency samples and huge pages</summary><table><thead><tr><th>Region</th><th>Working set</th><th>Median latency (range)</th><th>THP advice</th><th>PMD THP backing</th><th>Latency step</th></tr></thead><tbody>");
+            body.push_str("<details><summary>Latency samples and huge pages</summary><table class=\"latency\"><thead><tr><th>Region</th><th>Working set</th><th>Median latency (range)</th><th>THP advice</th><th>PMD THP backing</th><th>Latency step</th></tr></thead><tbody>");
             for (index, sample) in method.latency.iter().enumerate() {
                 let advice = format_metric(sample.thp_advice, true, |applied| {
                     if applied { "accepted" } else { "rejected" }.into()
@@ -577,7 +597,7 @@ fn render_disk_html(report: &ReportV1) -> String {
         let _ = write!(s, "<strong>Direct-IO {direct}</strong>");
     }
     if let Some(mix) = disk_random_mix(&report.disk) {
-        let _ = write!(s, "<p>Profile · {mix}</p>");
+        let _ = write!(s, "<p data-ui>Profile · {mix}</p>");
     }
     let mut evidence = crate::format::disk_write_evidence(disk, None);
     if disk.host_cache_suspected.is_some() {
@@ -586,7 +606,7 @@ fn render_disk_html(report: &ReportV1) -> String {
     if !evidence.is_empty() {
         let _ = write!(
             s,
-            "<p>Write evidence · {}</p>",
+            "<p data-ui>Write evidence · {}</p>",
             escape_html(&evidence.join(" · "))
         );
     }
@@ -610,7 +630,7 @@ fn render_disk_html(report: &ReportV1) -> String {
         let during = pct(report.disk.psi_io_some_pct);
         let _ = write!(
             s,
-            "<p>Idle I/O PSI {} · During disk test {}</p>",
+            "<p data-ui>Idle I/O PSI {} · During disk test {}</p>",
             escape_html(&baseline),
             escape_html(&during)
         );
@@ -644,7 +664,7 @@ fn render_disk_html(report: &ReportV1) -> String {
                 format_optional_number(Some(qd1.p99_ms), format_lat_ms)
             );
         }
-        s.push_str("<p>Direct 4K response (low queue depth)</p><table><thead><tr><th>QD</th><th>P50</th><th>P99</th><th>Operations</th></tr></thead><tbody>");
+        s.push_str("<p data-ui>Direct 4K response (low queue depth)</p><table><thead><tr><th>QD</th><th>P50</th><th>P99</th><th>Operations</th></tr></thead><tbody>");
         for probe in &report.disk.latency_4k {
             let _ = write!(
                 s,
@@ -663,7 +683,7 @@ fn render_disk_html(report: &ReportV1) -> String {
 
 fn render_net_html(report: &ReportV1) -> String {
     if report.network.offline_skipped {
-        return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>"
+        return "<p data-ui class=\"mono\">Offline-first policy active: zero external network requests executed.</p>"
             .to_string();
     }
     let throughput = show_network_throughput(&report.network);
@@ -671,9 +691,9 @@ fn render_net_html(report: &ReportV1) -> String {
     if !report.network.nodes.is_empty() {
         s.push_str("<details><summary>Node measurements</summary>");
         s.push_str(if throughput {
-            "<table><thead><tr><th>Region</th><th>Provider</th><th>IP</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr(S/R)</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>"
+            "<table class=\"nodes\"><thead><tr><th>Region</th><th>Provider</th><th>IP</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr(S/R)</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>"
     } else {
-            "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th>IP</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>"
+            "<table class=\"nodes\"><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th>IP</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>"
     });
         for n in &report.network.nodes {
             let rtt = n
@@ -916,9 +936,28 @@ fn render_envelope_rows(report: &ReportV1) -> String {
     }
     let mut html = String::new();
     for (k, v) in rows {
+        // Keep free-form host fields out of the UI translation scope.
+        let ui = match k {
+            "Virtualization extensions"
+            | "CPU variance"
+            | "Stage Timings"
+            | "Balloon driver"
+            | "Balloon bytes"
+            | "KSM scanning"
+            | "KSM sharing pages"
+            | "Cgroup periods"
+            | "Cgroup CPU Quota"
+            | "Observer Overhead"
+            | "System CPU PSI"
+            | "System Mem PSI"
+            | "System I/O PSI" => " data-values",
+            "Host / Primary IP" if e.redacted => " data-values",
+            "External Tools" if e.external_tools.is_empty() => " data-values",
+            _ => "",
+        };
         let _ = write!(
             html,
-            "<tr><th>{}</th><td class=\"mono\">{}</td></tr>",
+            "<tr{ui}><th>{}</th><td class=\"mono\">{}</td></tr>",
             escape_html(k),
             escape_html(&v)
         );

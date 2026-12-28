@@ -5,7 +5,9 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 from xml.etree import ElementTree
 
@@ -72,7 +74,7 @@ class VisualReport(unittest.TestCase):
         digest = base64.b64encode(hashlib.sha256(js).digest()).decode()
         self.assertIn(f"script-src 'sha256-{digest}'", doc.csp)
         self.assertIn("default-src 'none'", doc.csp)
-        self.assertTrue({"Markdown", "BBCode", "theme", "toast"} <= doc.ids)
+        self.assertTrue({"Markdown", "BBCode", "theme", "language", "zh", "toast"} <= doc.ids)
         self.assertNotRegex(html, r"\b(?:NaN|Infinity|undefined|inf)\b")
         self.assertNotRegex(html, r"\{\{[A-Z_]+\}\}")
         for marker in ["prefers-color-scheme", "data-theme", "@media print", "clipboard.writeText",
@@ -101,6 +103,36 @@ class VisualReport(unittest.TestCase):
                 self.assertLessEqual(y + h, y0 + height + 0.001)
             self.assertFalse(any(el.get("d") == "" for el in tree.iter("path")))
         return html
+
+    def test_language_catalog(self):
+        entries = (TEMPLATES / "zh.txt").read_text(encoding="utf-8").splitlines()
+        keys = set()
+        for line in entries:
+            key, value = line.split("|")
+            self.assertTrue(key.strip() and value.strip())
+            self.assertNotIn(key, keys)
+            keys.add(key)
+        html = self.check_page((ROOT / "schema/fixtures/linux-kvm.json").read_bytes())
+        self.assertIn('<html lang="en">', html)
+        self.assertEqual(html.count('<button '), 4)
+        self.assertIn('id="language" lang="zh-CN">中文</button>', html)
+        for label in ["处理器", "系统内核 / 架构", "指针追逐", "复制 Markdown 卡片", "复制 BBCode 卡片"]:
+            self.assertIn(label, html)
+
+    def test_offline_chromium(self):
+        probe = "require('node:fs').accessSync(require('playwright').chromium.executablePath())"
+        if not shutil.which("node") or subprocess.run(
+                ["node", "-e", probe], cwd=ROOT / "ops", capture_output=True).returncode:
+            self.skipTest("Install Node Playwright and Chromium for offline browser coverage")
+        report = json.loads((ROOT / "schema/fixtures/linux-kvm.json").read_bytes())
+        report["system"]["cpu"]["model_name"] = "Processor Read <svg onload=alert(1)>"
+        report["system"]["host"]["hostname"] = "PRIVATE"
+        report["network"]["nodes"][0].update(region="Read", provider="Network")
+        report["verdict"]["warnings"].append("PRIVATE /Users/test delete_token")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "offline.html"
+            path.write_text(self.check_page(json.dumps(report).encode()), encoding="utf-8")
+            subprocess.run(["node", ROOT / "ops/check_report_browser.cjs", path], check=True, timeout=90)
 
     def test_all_archived_reports(self):
         paths = [p for folder in ["schema/fixtures", "crates/yabs-core/tests/compat_fixtures",

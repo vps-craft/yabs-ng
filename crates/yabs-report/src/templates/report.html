@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-A+gKxZqjhsmEmJ7ZZou0ndpO3vrh6t9AtL8ZWVrMoBE='; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/OqOnnWU9idga0wx/5v4zkRG+xL4PHdUBe0Vkc9Ab68='; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>YABS-NG Audit Report · {{TITLE_SUFFIX}}</title>
 <style>
@@ -49,8 +49,6 @@ h2 { font-size:18px; letter-spacing:-.02em; line-height:1.4; margin-bottom:14px 
 a,summary { color:var(--a) }
 p { margin:8px 0; color:var(--muted) }
 .meta { justify-content:space-between }
-.verdict { border-top:4px solid var(--a) }
-.verdict.downgraded { border-top-color:var(--warn) }
 .advice { max-width:94ch; line-height:1.55 }
 .scorecard,.facts,.kpis,.plots { display:grid; gap:16px; margin-top:18px }
 .scorecard,.kpis { grid-template-columns:repeat(4,1fr) }
@@ -122,17 +120,19 @@ footer { padding:18px 0 }
 @media screen and (max-width:720px) {
  body { padding:0 12px 20px }
  header { padding:14px 0; position:relative }
- .brand { max-width:calc(100% - 104px) }
+ .brand { max-width:calc(100% - 148px) }
  .brand span { display:block; margin:4px 0 0 }
- #theme { position:absolute; top:14px; right:0 }
+ #theme,#language { position:absolute; top:14px; right:0; width:50px }
+ #theme { right:56px; width:84px }
  .card,main>details { padding:16px }
  .scorecard { grid-template-columns:1fr 1fr; gap:6px }
  .score-badge,.meta,.pill { font-size:11px }
  .kpi-label,.pair,.pair small { font-size:11px }
  .bars,.pair { gap:5px }
  .route { grid-template-columns:1fr; gap:6px }
- .tools { gap:6px }
- button { font-size:12px; padding:10px 8px }
+ .tools { gap:6px; width:100% }
+ [data-copy] { flex:1 }
+ button { font-size:12px; padding:10px 5px }
  table { table-layout:fixed }
  main>details>table th { width:40% }
  .stack thead { display:none }
@@ -152,6 +152,7 @@ footer { padding:18px 0 }
  table,td.mono { font-size:10px; line-height:1.35 }
  th,td { padding:2px 4px; vertical-align:top }
  main>details>table th { width:26% }
+ main>details :is(th,td) { padding-block:1px }
  .plots { display:block }
  .plots figure { margin-bottom:12px }
  .radar { max-width:310px }
@@ -172,7 +173,8 @@ footer { padding:18px 0 }
   <div class="tools">
     <button data-copy="Markdown">Copy Markdown Card</button>
     <button data-copy="BBCode">Copy BBCode Card</button>
-    <button id="theme">Theme</button>
+    <button id="theme">Dark mode</button>
+    <button id="language" lang="zh-CN">中文</button>
   </div>
 </header>
 <div role="status" id="toast"></div>
@@ -211,6 +213,7 @@ footer { padding:18px 0 }
 <footer>Generated locally by YABS-NG · Self-contained audit report · Compare with <code>yabs-ng diff</code></footer>
 <pre hidden id="Markdown">{{MARKDOWN}}</pre>
 <pre hidden id="BBCode">{{BBCODE}}</pre>
+<div hidden id="zh">{{ZH}}</div>
 <script>{{SCRIPT}}</script>
 </body>
 </html>
