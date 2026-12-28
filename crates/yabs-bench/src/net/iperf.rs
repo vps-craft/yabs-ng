@@ -35,9 +35,19 @@ impl Budget {
     }
 }
 
-pub(super) fn has_attempt_budget(deadline: Instant) -> bool {
-    time_left(deadline)
-        >= Duration::from_secs(MIN_TRANSFER_SECS) + LOW_RTT_BUFFER + CLEANUP_ALLOWANCE
+// The minimum measured window and process cleanup never shrink. In short
+// Quick slots only, bound control latency more tightly than in Full.
+const QUICK_LOW_BUFFER: Duration = Duration::from_millis(1500);
+const QUICK_HIGH_BUFFER: Duration = Duration::from_secs(2);
+const PAIR_MARGIN: Duration = Duration::from_millis(100);
+
+fn floor(buffer: Duration) -> Duration {
+    Duration::from_secs(MIN_TRANSFER_SECS) + buffer + CLEANUP_ALLOWANCE
+}
+
+pub(super) fn has_attempt_budget(deadline: Instant, quick: bool) -> bool {
+    let minimum = if quick { floor(QUICK_LOW_BUFFER) * 2 + PAIR_MARGIN } else { floor(LOW_RTT_BUFFER) };
+    time_left(deadline) >= minimum
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,8 +65,30 @@ fn control_buffer(rtt_ms: f64) -> Duration {
     }
 }
 
-fn transfer_plan(requested: u64, rtt_ms: f64, available: Duration, allow_omit: bool) -> Option<TransferPlan> {
-    let buffer = control_buffer(rtt_ms);
+fn pair_budget(now: Instant, budget: Budget, rtt_ms: f64, quick: bool) -> Option<(Instant, Duration)> {
+    let available = budget.end.saturating_duration_since(now);
+    let normal = control_buffer(rtt_ms);
+    if !quick {
+        // Retain the extended profile's existing single-direction fallback.
+        let send = if available < floor(normal) * 2 { budget.send } else { budget.send.min(budget.end - floor(normal)) };
+        return Some((send, normal));
+    }
+    let buffer = if available >= floor(normal) * 2 + PAIR_MARGIN {
+        normal
+    } else if rtt_ms >= 100.0 {
+        QUICK_HIGH_BUFFER
+    } else {
+        QUICK_LOW_BUFFER
+    };
+    let minimum = floor(buffer);
+    if available < minimum * 2 + PAIR_MARGIN {
+        return None;
+    }
+    let send = budget.send.min(budget.end - minimum - PAIR_MARGIN);
+    (send.saturating_duration_since(now) >= minimum).then_some((send, buffer))
+}
+
+fn transfer_plan(requested: u64, rtt_ms: f64, available: Duration, allow_omit: bool, buffer: Duration) -> Option<TransferPlan> {
     let cap = if rtt_ms >= 100.0 { 3 } else { 4 };
     let room = available
         .saturating_sub(CLEANUP_ALLOWANCE + buffer)
@@ -100,7 +132,7 @@ pub(super) fn measure(
     let mut partial: Option<NetworkNodeProbe> = None;
     let mut busy_retries = 0;
     for index in 0..count.min(MAX_ATTEMPTS) {
-        if is_aborted() || (program.is_some() && !has_attempt_budget(budget.send)) {
+        if is_aborted() || (program.is_some() && !has_attempt_budget(budget.send, cfg.quick)) {
             failure = NodeFailure::Timeout;
             result.iperf3_diagnostics.get_or_insert_default().connect =
                 Some(Iperf3FailureDetail::Budget);
@@ -159,12 +191,11 @@ fn measure_port(
     budget: Budget,
     result: &mut NetworkNodeProbe,
 ) -> Result<(), NodeFailure> {
-    let (rtt, peer) = probe_rtt(
-        &result.host,
-        result.port,
-        dialer,
-        probe_deadline(cfg, budget.send),
-    )
+    let mut connect_end = probe_deadline(cfg, budget.send);
+    if cfg.quick && program.is_some() {
+        connect_end = connect_end.min(Instant::now() + Duration::from_millis(1200));
+    }
+    let (rtt, peer) = probe_rtt(&result.host, result.port, dialer, connect_end)
     .map_err(|error| {
         use Iperf3FailureDetail::{Connect, Refused, Timeout};
         let detail = match error.kind() {
@@ -184,19 +215,20 @@ fn measure_port(
         result.recv_failure = Some(NetworkTransferFailure::Unavailable);
         return Err(NodeFailure::NodeUnreachable);
     };
-    // Reserve a complete reverse attempt, including its control and cleanup
-    // time. If even the pair floor won't fit, keep the old minimum forward run.
-    let floor = Duration::from_secs(MIN_TRANSFER_SECS) + control_buffer(rtt_ms) + CLEANUP_ALLOWANCE;
+    // Recheck after DNS and RTT, including on every busy port retry.
     let now = Instant::now();
-    let short_pair = budget.end.saturating_duration_since(now) < floor * 2;
-    let send_end = if short_pair { budget.send } else { budget.send.min(budget.end - floor) };
+    let Some((send_end, buffer)) = pair_budget(now, budget, rtt_ms, cfg.quick) else {
+        result.iperf3_diagnostics.get_or_insert_default().send = Some(Iperf3FailureDetail::Budget);
+        return Err(NodeFailure::Timeout);
+    };
+    let short_pair = budget.end.saturating_duration_since(now) < floor(buffer) * 2;
     let mut omit_supported = true;
     let mut transfer = |reverse: bool| {
         let deadline = if reverse { budget.end } else { send_end };
         let minimum_only = !reverse && short_pair;
         let requested = if minimum_only { MIN_TRANSFER_SECS } else { cfg.iperf_secs };
         let plan = |allow_omit| {
-            transfer_plan(requested, rtt_ms, time_left(deadline), allow_omit)
+            transfer_plan(requested, rtt_ms, time_left(deadline), allow_omit, buffer)
                 .filter(|_| !is_aborted())
         };
         let run = |p: TransferPlan| {
@@ -267,12 +299,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_requires_a_complete_pair_after_rtt_and_keeps_reverse_headroom() {
+        let now = Instant::now();
+        for (rtt, minimum_ms) in [(35.0, 8000), (200.0, 9000)] {
+            for ms in (7000..=16000).step_by(25) {
+                let end = now + Duration::from_millis(ms);
+                let Some((send, buffer)) = pair_budget(now, end.into(), rtt, true) else {
+                    assert!(ms < minimum_ms);
+                    continue;
+                };
+                assert!(ms >= minimum_ms);
+                for omit in [false, true] {
+                    let forward = transfer_plan(3, rtt, send - now, omit, buffer).unwrap();
+                    let left = end - now - forward.timeout - CLEANUP_ALLOWANCE - PAIR_MARGIN;
+                    let reverse = transfer_plan(3, rtt, left, omit, buffer).unwrap();
+                    assert!(forward.secs >= 2 && reverse.secs >= 2);
+                    assert!(reverse.timeout + CLEANUP_ALLOWANCE <= left);
+                    if !omit {
+                        assert_eq!(forward.omit_secs + reverse.omit_secs, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_plan_respects_the_deadline_including_legacy_retries() {
         for rtt in [25.0, 100.0, 250.0] {
             for ms in (0..=16000).step_by(25) {
                 let available = Duration::from_millis(ms);
                 for allow_omit in [false, true] {
-                    let Some(plan) = transfer_plan(5, rtt, available, allow_omit) else {
+                    let Some(plan) = transfer_plan(5, rtt, available, allow_omit, control_buffer(rtt)) else {
                         assert!(available < control_buffer(rtt) + CLEANUP_ALLOWANCE
                             + Duration::from_secs(MIN_TRANSFER_SECS));
                         continue;
@@ -300,7 +357,7 @@ mod tests {
             (230.0, 6950, 1, 0, 2, 6500),
         ] {
             let available = Duration::from_millis(available_ms);
-            let plan = transfer_plan(requested, rtt, available, true).unwrap();
+            let plan = transfer_plan(requested, rtt, available, true, control_buffer(rtt)).unwrap();
             assert_eq!(
                 plan,
                 TransferPlan {
@@ -315,7 +372,7 @@ mod tests {
             );
             assert!(plan.timeout + CLEANUP_ALLOWANCE <= available);
         }
-        assert!(transfer_plan(3, 200.0, Duration::from_millis(6949), true).is_none());
-        assert!(transfer_plan(3, 35.0, Duration::from_millis(5949), true).is_none());
+        assert!(transfer_plan(3, 200.0, Duration::from_millis(6949), true, HIGH_RTT_BUFFER).is_none());
+        assert!(transfer_plan(3, 35.0, Duration::from_millis(5949), true, LOW_RTT_BUFFER).is_none());
     }
 }

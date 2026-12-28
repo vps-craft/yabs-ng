@@ -59,6 +59,7 @@ fn mock_server_on(server: TcpListener, status: u16, stall: bool) -> (SocketAddr,
 fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
     run_network_benchmark(&NetBenchConfig {
         offline: false,
+        quick: false,
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Auto,
@@ -253,7 +254,7 @@ fn dual_stack_http_probes_keep_both_labels_and_cut_off_a_stalled_peer() {
         node.upload_url = Some(format!("{base}/upload"));
         node.ipv6 = Some(true);
         let cfg = NetBenchConfig {
-            offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: true,
+            offline: false, quick: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: true,
             probe_timeout_ms: 200, iperf_secs: 1, iperf3_bin: None, manifest: None, remote_manifest_url: None,
         };
         let dialer = Dialer::default();
@@ -293,6 +294,7 @@ fn dual_stack_http_probes_keep_both_labels_and_cut_off_a_stalled_peer() {
 fn measure_http_sources(sources: &[Node]) -> NetworkBenchResult {
     let cfg = NetBenchConfig {
         offline: false,
+        quick: false,
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
@@ -376,6 +378,7 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
     let (address, server) = mock_server(200, false);
     let report = run_network_benchmark(&NetBenchConfig {
         offline: false,
+        quick: false,
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
@@ -494,6 +497,7 @@ exit 1
     }
     let cfg = NetBenchConfig {
         offline: false,
+        quick: false,
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
@@ -614,7 +618,7 @@ fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
 #[test]
 fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
     let cfg = NetBenchConfig {
-        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
+        offline: false, quick: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
         probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     // An exhausted budget prohibits public requests. The built-in planner still
@@ -634,7 +638,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
         region.url = None;
         region.upload_url = None;
         let mut cfg = NetBenchConfig {
-            offline: false, reduced: true, rtt_only: false,
+            offline: false, quick: false, reduced: true, rtt_only: false,
             ip_family: IpFamily::Ipv4Only, dual_stack: false, probe_timeout_ms: 500, iperf_secs: 1,
             iperf3_bin: None, remote_manifest_url: None, manifest: Some(ManifestSource::Inline(manifest::Manifest {
                 version: 1, nodes: vec![http, region],
@@ -658,7 +662,7 @@ fn http_only_does_not_connect_to_the_automatic_manifest() {
     manifest.set_nonblocking(true).unwrap();
     let (http, server) = mock_source("HTTP-only", 200, Some(200));
     let cfg = NetBenchConfig {
-        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
+        offline: false, quick: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
         probe_timeout_ms: 500, iperf_secs: 2, iperf3_bin: None, manifest: None,
         remote_manifest_url: Some(format!("http://{}/mirrors-v1.json", manifest.local_addr().unwrap())),
     };
@@ -681,6 +685,14 @@ fn regional_iperf_case(
 fn regional_iperf_cases(
     regions: &[(&str, &[&[&str]])],
     budget: Duration,
+) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
+    regional_iperf_profile(regions, budget, false)
+}
+
+fn regional_iperf_profile(
+    regions: &[(&str, &[&[&str]])],
+    budget: Duration,
+    quick: bool,
 ) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
     use std::os::unix::fs::PermissionsExt;
     let work = crate::cmd::TempDirGuard::new("yabs-iperf-region").unwrap();
@@ -719,6 +731,8 @@ case "$(cat "$0.$port"):$reverse" in
         echo '{"end":{"sum_sent":{"bytes":144800,"bits_per_second":9000000,"retransmits":25},"sum_received":{"bits_per_second":8000000}}}' ;;
     stale:no) printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":420000000,"bytes":146000,"retransmits":35}}}' ;;
     stale:yes) printf '%s\n' '{"error":"server is busy"}'; exit 1 ;;
+    timed:no) sleep 4; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
+    timed:yes) sleep 3; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":310000000}}}' ;;
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     slow-send:no) sleep 3; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     busy:*) printf '%s\n' '{"error":"the server is busy running a test"}'; exit 1 ;;
@@ -757,8 +771,8 @@ esac
         }
     }
     let cfg = NetBenchConfig {
-        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
-        probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None,
+        offline: false, quick, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
+        probe_timeout_ms: 300, iperf_secs: if quick { 3 } else { 1 }, iperf3_bin: None,
         remote_manifest_url: None,
         manifest: Some(ManifestSource::Inline(manifest::Manifest { version: 1, nodes })),
     };
@@ -768,6 +782,39 @@ esac
     let calls = std::fs::read_to_string(program.with_extension("calls")).unwrap_or_default()
         .lines().map(|line| line.parse().unwrap()).collect();
     (report, configured_ports, calls, elapsed)
+}
+
+#[test]
+fn quick_stalled_first_region_leaves_a_complete_second_pair_after_http_and_lookup() {
+    // Charge the full shared dual-stack HTTP window and a failed manifest lookup.
+    let total = Duration::from_secs(25);
+    let spent = http_window(total, Some(2), true) + remote::TIMEOUT;
+    let (report, ports, calls, elapsed) = regional_iperf_profile(
+        &[("EU-West", &[&["stall"], &["ok"]]), ("US-East", &[&["busy", "timed"]])],
+        total - spent,
+        true,
+    );
+    assert_eq!(calls, [ports[0], ports[2], ports[3], ports[3]]);
+    assert_eq!(report.nodes[0].status, "timeout");
+    let healthy = &report.nodes[1];
+    assert_eq!(healthy.status, "ok");
+    assert_eq!((healthy.send_mbps, healthy.recv_mbps), (Some(420.0), Some(310.0)));
+    assert_eq!(healthy.busy_retries, Some(1));
+    let note = report.note.unwrap();
+    assert!(note.contains("regional time limit") && !note.contains(BUDGET_NOTE));
+    assert!(spent + elapsed < total);
+}
+
+#[test]
+fn quick_skips_an_impossible_pair_but_retries_a_legacy_peer_within_its_slot() {
+    let (report, _, calls, _) = regional_iperf_profile(&[("Local", &[&["ok"]])], Duration::from_secs(7), true);
+    assert!(calls.is_empty() && report.nodes.is_empty());
+    let note = report.note.unwrap();
+    assert!(note.contains(BUDGET_NOTE) && !note.contains(UNVERIFIED_NETWORK));
+    let (report, ports, calls, _) = regional_iperf_profile(&[("Local", &[&["legacy"]])], QUICK_REGION_TARGET, true);
+    assert_eq!(calls, [ports[0]; 3]);
+    assert_eq!(report.nodes[0].status, "ok");
+    assert_eq!(report.nodes[0].omit_secs, Some(0));
 }
 
 #[test]
@@ -980,7 +1027,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
 "#).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut cfg = NetBenchConfig {
-        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: false,
+        offline: false, quick: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: false,
         probe_timeout_ms: 300, iperf_secs: 3, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     for (address, family, flag) in [

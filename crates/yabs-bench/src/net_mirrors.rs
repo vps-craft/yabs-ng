@@ -122,10 +122,14 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
     ],
 ];
 
+// Two continents, each with three independent providers. Match by name so
+// a reordered automatic manifest uses exactly the same pools as the binary.
+pub(crate) const QUICK_REGIONS: [&str; 2] = ["EU-West", "US-East"];
+
 pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
-    let count = REGIONAL_POOLS.len() - usize::from(reduced);
-    REGIONAL_POOLS[..count]
+    REGIONAL_POOLS
         .iter()
+        .filter(|pool| !reduced || QUICK_REGIONS.contains(&pool[0].region))
         .map(|pool| pool.to_vec())
         .collect()
 }

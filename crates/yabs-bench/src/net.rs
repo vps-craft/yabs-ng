@@ -38,6 +38,9 @@ pub fn bounded_http_agent(timeout: Duration, family: IpFamily) -> ureq::Agent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NetBenchConfig {
     pub offline: bool,
+    /// Quick scheduling is independent of automatic catalog coverage.
+    #[serde(default)]
+    pub quick: bool,
     pub reduced: bool,
     pub rtt_only: bool,
     pub ip_family: IpFamily,
@@ -55,6 +58,8 @@ const NETWORK_CAP: Duration = Duration::from_secs(60);
 const HTTP_CAP: Duration = Duration::from_secs(12);
 const DUAL_STACK_PEER_GRACE: Duration = Duration::from_millis(750);
 const REGION_CAP: Duration = Duration::from_secs(30);
+// Includes TCP sampling and two short high-RTT transfers with cleanup.
+const QUICK_REGION_TARGET: Duration = Duration::from_millis(10_250);
 const LATER_REGION_RESERVE: Duration = Duration::from_secs(9);
 const MIRROR_CAP: Duration = Duration::from_secs(16);
 const HTTP_NODE_CAP: Duration = Duration::from_secs(12);
@@ -124,6 +129,25 @@ pub fn run_network_with_updates(
     run_online(cfg, iperf, deadline, &catalog::http_sources(), &mut update)
 }
 
+fn http_window(remaining: Duration, quick_regions: Option<u32>, remote: bool) -> Duration {
+    let normal = (remaining / 3).min(HTTP_CAP);
+    let Some(regions) = quick_regions else { return normal };
+    let lookup = if remote { remote::TIMEOUT } else { Duration::ZERO };
+    // Both address families and all HTTP backups share this one deadline.
+    normal.min(remaining.saturating_sub(QUICK_REGION_TARGET * regions + lookup)
+        .max(Duration::from_secs(2)))
+}
+
+fn region_window(remaining: Duration, later: u32, quick: bool) -> Duration {
+    let fair = remaining / (later + 1);
+    if quick {
+        // Recompute after each region. With explicit large catalogs, give
+        // one pair a viable slot instead of dividing into unusable fragments.
+        return fair.max(QUICK_REGION_TARGET).min(remaining).min(REGION_CAP);
+    }
+    remaining.saturating_sub(LATER_REGION_RESERVE * later).max(fair).min(REGION_CAP)
+}
+
 fn run_online(
     cfg: &NetBenchConfig,
     iperf: Option<&str>,
@@ -142,7 +166,7 @@ fn run_online(
                 if missing_iperf && has_iperf_nodes {
                     result.note = Some(IPERF3_MISSING_NOTE.into());
                 }
-                if uses_iperf && has_iperf_nodes && iperf::has_attempt_budget(deadline) && !is_aborted() {
+                if uses_iperf && has_iperf_nodes && iperf::has_attempt_budget(deadline, cfg.quick) && !is_aborted() {
                     result.manifest_source = Some(NetworkManifestSource::Custom);
                 }
                 (m.nodes.into_iter().filter(|node| {
@@ -161,18 +185,28 @@ fn run_online(
             if missing_iperf {
                 result.note = Some(IPERF3_MISSING_NOTE.into());
             }
+            if cfg.quick && cfg.reduced && !missing_iperf {
+                let [first, second] = crate::net_mirrors::QUICK_REGIONS;
+                result.note = Some(format!(
+                    "Quick --net: 2 core regions ({first}, {second}). Use --full or --net --all-regions for all 4"
+                ));
+            }
             let http_deadline = if missing_iperf {
                 deadline
             } else {
-                Instant::now() + (time_left(deadline) / 3).min(HTTP_CAP)
+                let targets = (cfg.quick && uses_iperf).then(|| {
+                    (if cfg.reduced { crate::net_mirrors::QUICK_REGIONS.len() } else { catalog::core_regions().count() }) as u32
+                });
+                let now = Instant::now();
+                now + http_window(deadline.saturating_duration_since(now), targets, cfg.remote_manifest_url.is_some())
             };
             probe_http_sources(http_sources, cfg, &dialer, http_deadline, &mut result, update);
             if missing_iperf {
                 (Vec::new(), dialer)
-            } else if uses_iperf && iperf::has_attempt_budget(deadline) && !is_aborted() {
+            } else if uses_iperf && iperf::has_attempt_budget(deadline, cfg.quick) && !is_aborted() {
                 // Leave enough time for a transfer even if the manifest request times out.
                 let remote_url = cfg.remote_manifest_url.as_deref()
-                    .filter(|_| iperf::has_attempt_budget(deadline - remote::TIMEOUT));
+                    .filter(|_| iperf::has_attempt_budget(deadline - remote::TIMEOUT, cfg.quick));
                 let (regional, source) = remote::select(
                     remote_url, cfg.reduced, &dialer, deadline,
                 );
@@ -204,21 +238,24 @@ fn run_online(
         uses_iperf && group.iter().any(|node| node.protocol == Protocol::Iperf3)
     };
     let mut unfinished_due_to_budget = false;
+    let mut regional_limit = false;
     for (index, group) in groups.iter().enumerate() {
         let remaining = time_left(deadline);
         if remaining.is_zero() || is_aborted() {
             unfinished_due_to_budget |= groups[index..].iter().any(|group| regional_iperf(group));
             break;
         }
-        // Lend unused time to multi-mirror regions while retaining a viable
-        // first transfer for each region still waiting.
         let later = (groups.len() - index - 1) as u32;
-        let share = remaining.saturating_sub(LATER_REGION_RESERVE * later)
-            .max(remaining / (later + 1));
-        let region_deadline = deadline.min(Instant::now() + share.min(REGION_CAP));
+        let share = region_window(remaining, later, cfg.quick && uses_iperf);
+        let region_deadline = deadline.min(Instant::now() + share);
         let (probe, region_capped) = region::measure(group, cfg, iperf, &regional_dialer, region_deadline);
-        unfinished_due_to_budget |= region_capped && regional_iperf(group)
-            && probe.as_ref().is_none_or(|node| node.status != "ok");
+        if region_capped && regional_iperf(group) && probe.as_ref().is_none_or(|node| node.status != "ok") {
+            if cfg.quick && region_deadline < deadline {
+                regional_limit = true;
+            } else {
+                unfinished_due_to_budget = true;
+            }
+        }
         if let Some(probe) = probe {
             publish_probe(&mut result, probe, update);
         }
@@ -234,6 +271,8 @@ fn run_online(
     }
     if unfinished_due_to_budget {
         append_note(&mut result.note, BUDGET_NOTE);
+    } else if regional_limit {
+        append_note(&mut result.note, "iperf3 regional time limit reached. Reserved time for later regions");
     }
     if result.nodes.is_empty() || network_unverified(&result.nodes) {
         result.unverified = Some(true);
@@ -242,7 +281,9 @@ fn run_online(
         } else {
             UNVERIFIED_NETWORK
         };
-        append_note(&mut result.note, note);
+        if !cfg.quick || !result.nodes.is_empty() || !unfinished_due_to_budget {
+            append_note(&mut result.note, note);
+        }
     }
     result
 }
@@ -410,9 +451,16 @@ fn measure_node(
         match node.protocol {
             Protocol::Http | Protocol::Https => {
                 let cap = || time_left(node_deadline).min(Duration::from_secs(5));
+                // A long download must not consume the upload slot on a
+                // shortened automatic Quick probe. Keep HTTP-only runs intact.
+                let down = if cfg.quick && cfg.manifest.is_none() && cfg.iperf3_bin.is_some() && node.upload_url.is_some() {
+                    cap().min(time_left(node_deadline) / 2)
+                } else {
+                    cap()
+                };
                 let download = http::download(
                     node.url.as_deref().ok_or(NodeFailure::NodeUnreachable)?,
-                    cap(),
+                    down,
                     &dialer,
                 );
                 if let Ok((value, family)) = download {
@@ -775,6 +823,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_http_and_region_deadlines_leave_two_viable_pairs() {
+        for seconds in 24..=27 {
+            for remote in [false, true] {
+                let total = Duration::from_secs(seconds);
+                let http = http_window(total, Some(2), remote);
+                let lookup = if remote { remote::TIMEOUT } else { Duration::ZERO };
+                let remaining = total - http - lookup;
+                let first = region_window(remaining, 1, true);
+                let second = region_window(remaining - first, 0, true);
+                assert!(http >= Duration::from_secs(2));
+                assert!(first <= total / 2);
+                assert!(first >= QUICK_REGION_TARGET && second >= QUICK_REGION_TARGET);
+                assert_eq!(first + second + http + lookup, total);
+            }
+        }
+        assert_eq!(http_window(NETWORK_CAP, None, true), HTTP_CAP);
+        assert_eq!(region_window(NETWORK_CAP - HTTP_CAP, 3, false), Duration::from_secs(21));
+    }
+
+    #[test]
     fn built_in_catalog_has_independent_http_sources_and_regional_iperf() {
         let built_in = catalog::http_sources();
         assert_eq!(built_in.len(), 4);
@@ -786,7 +854,7 @@ mod tests {
         let hosts: std::collections::BTreeSet<_> =
             built_in.iter().map(|node| node.endpoint().unwrap().0).collect();
         assert_eq!(hosts.len(), built_in.len());
-        for (reduced, expected_regions) in [(true, 3), (false, 4)] {
+        for (reduced, expected_regions) in [(true, 2), (false, 4)] {
             let routes = catalog::regional_sources(reduced);
             assert_eq!(
                 routes.iter().filter(|node| node.protocol == Protocol::Iperf3)
@@ -794,6 +862,8 @@ mod tests {
                 expected_regions
             );
         }
+        let reduced = default_regional_mirrors(true);
+        assert_eq!(reduced.iter().map(|pool| pool[0].region).collect::<Vec<_>>(), ["EU-West", "US-East"]);
         let catalog = builtin_net_manifest();
         for (region, backup, ports) in [
             ("US-East", "spd-uswb.hostkey.com", (Some(5202), Some(5209))),
@@ -827,6 +897,7 @@ mod tests {
         server.set_nonblocking(true).unwrap();
         let res = run_network_benchmark(&NetBenchConfig {
             offline: true,
+            quick: false,
             reduced: true,
             rtt_only: false,
             ip_family: IpFamily::Auto,
@@ -846,6 +917,7 @@ mod tests {
     fn failed_probes_keep_their_selected_protocols_without_claiming_throughput() {
         let mut cfg = NetBenchConfig {
             offline: false,
+            quick: false,
             reduced: true,
             rtt_only: false,
             ip_family: IpFamily::Ipv4Only,
@@ -881,7 +953,7 @@ mod tests {
 
     #[test]
     fn ap_region_mirrors_stay_geographically_local() {
-        let groups = default_regional_mirrors(true);
+        let groups = default_regional_mirrors(false);
         let ap = groups.iter().find(|g| g[0].region == "AP-East").unwrap();
         assert!(ap.len() >= 2);
         assert!(ap.iter().all(|m| !m.host.contains("uztelecom")));

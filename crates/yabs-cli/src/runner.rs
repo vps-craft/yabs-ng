@@ -54,6 +54,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
 fn run(args: RunArgs) -> RunOutcome {
     let profile = args.profile();
+    let effective_reduce_net = args.effective_reduce_net();
     let full = profile.extended();
     let soak = profile == RunProfile::Soak;
     let RunArgs {
@@ -72,7 +73,7 @@ fn run(args: RunArgs) -> RunOutcome {
         max_duration,
         net_manifest,
         no_remote_manifest,
-        reduce_net,
+        reduce_net: _,
         all_regions: _,
         rtt_only,
         ipv4,
@@ -135,7 +136,6 @@ fn run(args: RunArgs) -> RunOutcome {
         && !no_remote_manifest && std::env::var("YABS_NO_REMOTE_MANIFEST").as_deref() != Ok("1"))
         .then(|| std::env::var("YABS_NET_MANIFEST_URL")
             .unwrap_or_else(|_| yabs_bench::net::DEFAULT_REMOTE_MANIFEST_URL.into()));
-    let effective_reduce_net = reduce_net;
     let effective_iperf_secs = if full { 5 } else { 3 };
 
     let redact_enabled = !no_redact;
@@ -641,6 +641,7 @@ fn run(args: RunArgs) -> RunOutcome {
                 60,
                 Work::Network(NetBenchConfig {
                     offline: false,
+                    quick: !full,
                     reduced: effective_reduce_net,
                     rtt_only,
                     ip_family,

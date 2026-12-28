@@ -84,7 +84,7 @@ pub struct RunArgs {
     /// Use ASCII characters and plain text in the terminal report
     #[arg(long)]
     pub ascii: bool,
-    /// Enable network tests (failover probe + iperf3 throughput if available)
+    /// Enable network tests (Quick: 2 core regions, use --all-regions for all 4)
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
     /// Set terminal report width in columns (40–88), overriding YABS_WIDTH
@@ -111,10 +111,10 @@ pub struct RunArgs {
     /// Use the built-in public mirrors instead of fetching the automatic manifest
     #[arg(long)]
     pub no_remote_manifest: bool,
-    /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
+    /// Limit the automatic catalog to EU-West and US-East (Quick default)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
-    /// Probe all configured regions (the default)
+    /// Probe all 4 automatic regions (default for --full and --soak)
     #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
     pub all_regions: bool,
     /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
@@ -277,6 +277,11 @@ pub(crate) enum RunProfile {
 }
 
 impl RunArgs {
+    pub(crate) fn effective_reduce_net(&self) -> bool {
+        self.net_manifest.is_none()
+            && (self.reduce_net || (self.profile() == RunProfile::Quick && self.net && !self.all_regions))
+    }
+
     pub(crate) fn profile(&self) -> RunProfile {
         if self.soak {
             RunProfile::Soak
@@ -342,6 +347,29 @@ pub(crate) fn disk_target_mib(full: bool, degraded: bool, size: Option<u64>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_coverage_respects_profile_overrides_and_custom_manifests() {
+        for (flags, reduced) in [
+            ("--net", true),
+            ("--quick --net --no-remote-manifest", true),
+            ("--net --audit --rtt-only", true),
+            ("--net --reduce-net", true),
+            ("--net --all-regions", false),
+            ("--full", false),
+            ("--full --net", false),
+            ("--soak", false),
+            ("--full -r", true),
+            ("--net --net-manifest custom.json", false),
+            ("--net -r --net-manifest custom.json", false),
+            ("--full --net-manifest custom.json", false),
+        ] {
+            let parsed = Cli::try_parse_from(["yabs-ng", "run"].into_iter().chain(flags.split_whitespace())).unwrap();
+            let Commands::Run(args) = parsed.command else { panic!("expected run") };
+            assert_eq!(args.effective_reduce_net(), reduced, "{flags}");
+        }
+        assert!(Cli::try_parse_from(["yabs-ng", "run", "--net", "-r", "--all-regions"]).is_err());
+    }
 
     #[test]
     fn auto_manifest_opt_out_is_independent_of_custom_manifests() {
