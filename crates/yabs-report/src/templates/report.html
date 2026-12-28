@@ -3,141 +3,217 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/OqOnnWU9idga0wx/5v4zkRG+xL4PHdUBe0Vkc9Ab68='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>YABS-NG Audit Report · {{TITLE_SUFFIX}}</title>
 <style>
-  :root {
-    --bg: #0b1020; --surface: #121931; --surface-2: #192342;
-    --border: #26335c; --text: #e6ecff; --muted: #93a3c8;
-    --accent: #60a5fa; --ok: #22c55e; --danger: #ef4444;
-    --status-warn: #fca5a5; --status-watch: #fbbf24; --status-note: #94a3b8;
-    --watch-border: #d97706; --watch-bg: #372715;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+:root {
+  color-scheme:light;
+  --bg:#edf2f5; --paper:#fff; --ink:#132d3b; --muted:#516775; --line:#d7e1e6; --axis:#788b97;
+  --a:#006e71; --b:#375fa9; --ok:#057252; --warn:#b23536; --watch:#945100;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media(prefers-color-scheme:dark) {
+  :root:not([data-theme=light]) {
+    color-scheme:dark; --bg:#09151e; --paper:#10222d; --ink:#e2eef4; --muted:#a4bac7; --line:#2b424f; --axis:#698391;
+    --a:#47d4c2; --b:#84acf8; --ok:#63d6a3; --warn:#ff8f90; --watch:#ffbf67;
   }
-  @media (prefers-color-scheme: light) {
-    :root {
-      --bg: #f4f6fb; --surface: #ffffff; --surface-2: #f8fafd;
-      --border: #dce3f0; --text: #111827; --muted: #52607a;
-      --accent: #2563eb; --ok: #15803d; --danger: #dc2626;
-      --status-warn: #b91c1c; --status-watch: #b45309; --status-note: #475569;
-      --watch-bg: #fffbeb;
-    }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.55; }
-  .wrap { max-width: 1080px; margin: 0 auto; }
-  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 18px; }
-  .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
-  .sub { font-size: 13px; color: var(--muted); font-family: var(--mono); }
-  .pills { display: flex; flex-wrap: wrap; gap: 8px; }
-  .pill { font-size: 12px; font-family: var(--mono); padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-  .pill.safe { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
-  .verdict { padding: 20px 24px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); margin-bottom: 18px; border-left: 6px solid {{VERDICT_COLOR}}; }
-  .verdict.downgraded { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
-  .verdict h1 { margin: 0 0 6px; font-size: 22px; }
-  .verdict .meta { color: var(--muted); font-size: 14px; margin-bottom: 10px; }
-  .scorecard { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 8px 0; }
-  .score-badge { padding: 2px 8px; border: 1px solid currentColor; border-radius: 4px; color: var(--muted); font: 12px var(--mono); line-height: 1.5; }
-  .warn-list { margin: 10px 0 0; padding-left: 20px; font-size: 14px; }
-  .status-pass { color: var(--ok); }
-  .status-warn { color: var(--status-warn); }
-  .status-watch { color: var(--status-watch); }
-  .status-note { color: var(--status-note); }
-  .score-badge.status-watch { border-color: var(--watch-border); background: var(--watch-bg); }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px; }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
-  .card h2 { margin: 0 0 12px; font-size: 15px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
-  .kpi-stat + .kpi-stat { margin-top: 10px; }
-  .kpi-val { font-size: 26px; font-weight: 700; font-family: var(--mono); line-height: 1.2; overflow-wrap: anywhere; }
-  .kpi-val--pair { font-size: clamp(16px, 1.8vw, 20px); }
-  .kpi-val--text { font-size: 18px; line-height: 1.3; }
-  .kpi-label { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; overflow-wrap: anywhere; }
-  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
-  td.num, th.num { text-align: right; font-family: var(--mono); }
-  .mono { font-family: var(--mono); }
-  .table-scroll { overflow-x: auto; }
-  .svg-box { width: 100%; overflow-x: auto; }
-  svg { display: block; max-width: 100%; height: auto; }
-  details { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 20px; margin-top: 18px; }
-  summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--accent); }
-  footer { margin-top: 24px; text-align: center; font-size: 12px; color: var(--muted); font-family: var(--mono); }
+}
+:root[data-theme=dark] {
+  color-scheme:dark; --bg:#09151e; --paper:#10222d; --ink:#e2eef4; --muted:#a4bac7; --line:#2b424f; --axis:#698391;
+  --a:#47d4c2; --b:#84acf8; --ok:#63d6a3; --warn:#ff8f90; --watch:#ffbf67;
+}
+* { box-sizing:border-box; min-width:0 }
+body { margin:auto; max-width:1264px; padding:0 28px 32px; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+header,.tools,.legend,.band,figcaption,.meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header,.band,figcaption { justify-content:space-between }
+header { padding:20px 0 }
+.brand { font-weight:850; font-size:20px; letter-spacing:-.04em }
+.brand:before { content:""; display:inline-block; width:21px; height:17px; background:repeating-linear-gradient(90deg,var(--a) 0 5px,transparent 5px 8px); transform:skew(-16deg); margin:0 9px 0 2px }
+.brand span { margin-left:6px }
+.brand span,footer,.meta,.mono,small,.legend,.kpi-label { font:12px/1.5 var(--mono); color:var(--muted); letter-spacing:normal }
+.tools { display:none }
+.interactive .tools { display:flex }
+button,textarea { font:600 13px system-ui; color:var(--ink); border:1px solid var(--line); background:var(--paper); padding:10px 13px; border-radius:7px }
+button { cursor:pointer; white-space:nowrap }
+button:first-child { background:var(--ink); color:var(--paper) }
+button:hover { border-color:var(--a) }
+button:active { transform:translateY(1px) }
+textarea { width:100%; font:13px var(--mono); margin-bottom:12px }
+#toast:not(:empty) { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--paper); padding:10px 16px; border-radius:7px; z-index:1 }
+main { display:grid; gap:16px }
+.card,main>details { background:var(--paper); border:1px solid var(--line); border-radius:12px; padding:22px 24px }
+h1,h2,p,figure,dl,dd,ul { margin:0 }
+h1 { font-size:clamp(23px,2.4vw,34px); line-height:1.17; letter-spacing:-.04em; max-width:42ch; margin:13px 0 }
+h2 { font-size:18px; letter-spacing:-.02em; line-height:1.4; margin-bottom:14px }
+a,summary { color:var(--a) }
+p { margin:8px 0; color:var(--muted) }
+.meta { justify-content:space-between }
+.advice { max-width:94ch; line-height:1.55 }
+.scorecard,.facts,.kpis,.plots { display:grid; gap:16px; margin-top:18px }
+.scorecard,.kpis { grid-template-columns:repeat(4,1fr) }
+.score-badge { display:inline-block; font:700 13px/1.4 var(--mono); padding:8px 11px; border-radius:6px; color:var(--muted); background:color-mix(in srgb,currentColor 8%,transparent) }
+.status-pass { color:var(--ok) }
+.status-warn,.limit { color:var(--warn) }
+.status-watch,.floor { color:var(--watch) }
+.status-note { color:var(--muted) }
+.warn-list { list-style:none; padding:0; margin-top:16px; font-size:13px }
+.warn-list li { display:flex; gap:12px; padding:4px 0 }
+.warn-list strong { font:700 12px/1.6 var(--mono); flex:0 0 55px }
+.facts { grid-template-columns:1.35fr 1.25fr 1fr 1fr 1fr; padding-top:14px; border-top:1px solid var(--line); font-size:13px }
+dt { font-size:12px; color:var(--muted); margin-bottom:4px }
+.kpis { margin:10px 0; gap:12px }
+.kpi-val { font:bold clamp(24px,2.7vw,36px)/1.2 var(--mono); letter-spacing:-.05em; margin-bottom:5px }
+.kpi-val--text,.kpi-val--pair,.kpis>div:last-child .kpi-val { font-size:19px }
+.kpi-stat+.kpi-stat { margin-top:6px }
+.plots { grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; padding:16px 0 4px; border-top:1px solid var(--line) }
+.plots>:only-child { grid-column:1/-1 }
+.plots>div:only-child { max-width:810px; width:100%; margin:auto }
+figcaption { font-weight:700; font-size:15px; margin:0 0 10px }
+svg { display:block; width:100%; height:auto; overflow:visible }
+svg text { fill:var(--ink); font:600 13px system-ui,sans-serif }
+.a { fill:var(--a) }
+.b { fill:var(--b) }
+.trace,.grid { fill:none; stroke:var(--a); stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke }
+.grid { stroke:var(--axis); stroke-width:1; stroke-dasharray:2 4 }
+.median { color:var(--ink) }
+svg .median,svg .floor,svg .limit { stroke:currentColor }
+.legend { gap:8px 15px; margin:10px 0 }
+.legend b:before,.legend span[class]:before { display:inline-block; content:""; background:var(--a); width:10px; height:8px; margin-right:6px }
+.legend b+b:before,.legend .steal:before { background:var(--b) }
+.legend span[class]:before { background:none; border-bottom:2px dashed; height:0; vertical-align:middle }
+.freq { margin-top:14px }
+.pair,.route,.mirror,.steps { display:grid; align-items:center; gap:12px; font:12px/1.4 var(--mono) }
+.bars { display:grid; grid-template-columns:minmax(18%,30%) minmax(15%,1fr) auto auto; gap:12px }
+.pair { grid-column:1/-1; grid-template-columns:subgrid }
+.pair svg,.mirror svg { height:18px }
+.pair b { color:var(--a) }
+.pair small { min-width:4ch; text-align:right }
+.band { margin:18px 0 7px; font:13px var(--mono) }
+.lane { height:10px; background:var(--bg) }
+.steps { grid-template-columns:24% 1fr; align-items:stretch; position:relative }
+.steps svg { height:100%; position:absolute; width:24% }
+.steps>div { grid-column:2; min-height:40px; padding:3px 0 }
+.steps small { display:block; font-size:11px }
+.steps b { color:var(--a) }
+.route { grid-template-columns:22% 1fr 32%; padding:11px 0; border-top:1px solid var(--line) }
+.mirror { grid-template-columns:7ch 1fr 7ch; text-align:center }
+.mirror svg { height:11px }
+.route strong { color:var(--a) }
+details { margin-top:14px }
+main>details { margin:0; padding-block:15px }
+summary { cursor:pointer; font-weight:600; font-size:13px }
+table { border-collapse:collapse; width:100%; font-size:13px; margin-top:12px }
+main>details>table { table-layout:fixed }
+main>details>table th { width:clamp(12em,26%,20em) }
+th,td { padding:8px; text-align:left; border-bottom:1px solid var(--line) }
+th { color:var(--muted); font-weight:550 }
+.num { text-align:right; font-family:var(--mono) }
+.radar { max-width:440px; margin:auto }
+footer { padding:18px 0 }
+@media(max-width:980px) {
+ .facts,.kpis { grid-template-columns:1fr 1fr }
+ .plots { grid-template-columns:1fr }
+ .route { grid-template-columns:1fr 1.6fr }
+ .route small { grid-column:1/-1 }
+}
+@media screen and (max-width:720px) {
+ body { padding:0 12px 20px }
+ header { padding:14px 0; position:relative }
+ .brand { max-width:calc(100% - 148px) }
+ .brand span { display:block; margin:4px 0 0 }
+ #theme,#language { position:absolute; top:14px; right:0; width:50px }
+ #theme { right:56px; width:84px }
+ .card,main>details { padding:16px }
+ .scorecard { grid-template-columns:1fr 1fr; gap:6px }
+ .score-badge,.meta,.pill { font-size:11px }
+ .kpi-label,.pair,.pair small { font-size:11px }
+ .bars,.pair { gap:5px }
+ .route { grid-template-columns:1fr; gap:6px }
+ .tools { gap:6px; width:100% }
+ [data-copy] { flex:1 }
+ button { font-size:12px; padding:10px 5px }
+ table { table-layout:fixed }
+ main>details>table th { width:40% }
+ .stack thead { display:none }
+ .stack,.stack tbody,.stack tr { display:block }
+ .stack tr { padding:7px 0; border-top:1px solid var(--line) }
+ .stack td { display:grid; grid-template-columns:40% 1fr; gap:6px; text-align:right; border:0; padding:3px }
+ .stack td:before { content:attr(data-label); color:var(--muted); text-align:left }
+}
+@media print {
+ :root,:root[data-theme],:root:not([data-theme=light]) {
+   color-scheme:light; --bg:white; --paper:white; --ink:#132d3b; --muted:#516775; --line:#d7e1e6; --axis:#788b97;
+   --a:#006e71; --b:#375fa9; --ok:#057252; --warn:#b23536; --watch:#945100;
+ }
+ body { padding:0; background:white; font-size:11px }
+ .interactive .tools,#toast:not(:empty),textarea,footer { display:none }
+ details::details-content { content-visibility:visible; display:block }
+ table,td.mono { font-size:10px; line-height:1.35 }
+ th,td { padding:2px 4px; vertical-align:top }
+ main>details>table th { width:26% }
+ main>details :is(th,td) { padding-block:1px }
+ .plots { display:block }
+ .plots figure { margin-bottom:12px }
+ .radar { max-width:310px }
+ .card h2 { margin-bottom:6px }
+ .plots .telemetry { max-width:460px }
+ .kpi-val { font-size:18px }
+ main { display:block }
+ .card,main>details { padding:10px; margin-bottom:10px }
+ figure,tr,.pair,.route,.steps,.scorecard,.kpis { break-inside:avoid }
+ h2,summary { break-after:avoid }
+ svg,.score-badge { print-color-adjust:exact }
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div>
-      <div class="brand">YABS-NG v{{TOOL_VERSION}} · Performance Audit</div>
-      <div class="sub">{{TIMESTAMP_UTC}} · Seed {{PRNG_SEED}} · Binary {{BINARY_SHA_SHORT}}</div>
-    </div>
-    <div class="pills">
-      <span class="pill">{{PROFILE_BADGE}}</span>
-      <span class="pill safe">{{MODE_BADGE}}</span>
-      <span class="pill safe">{{PRIVACY_BADGE}}</span>
-      <span class="pill">{{ISOLATION_BADGE}}</span>
-    </div>
-  </header>
-
-  <section class="verdict {{VERDICT_CLASS}}">
+<header>
+  <div class="brand">YABS-NG <span>v{{TOOL_VERSION}} / Performance Audit</span></div>
+  <div class="tools">
+    <button data-copy="Markdown">Copy Markdown Card</button>
+    <button data-copy="BBCode">Copy BBCode Card</button>
+    <button id="theme">Dark mode</button>
+    <button id="language" lang="zh-CN">中文</button>
+  </div>
+</header>
+<div role="status" id="toast"></div>
+<textarea hidden readonly id="manual" rows="8" aria-label="Copy this card"></textarea>
+<main>
+  <section class="card verdict {{VERDICT_CLASS}}">
+    <div class="meta"><span>{{PROFILE_BADGE}} · {{MODE_BADGE}} · {{PRIVACY_BADGE}}</span><span>{{TIMESTAMP_UTC}} · {{ISOLATION_BADGE}}</span></div>
     <h1>{{VERDICT_TITLE}}</h1>
-    <div class="meta">Base Tier: {{TIER_NAME}} · Best Fit: {{RECOMMENDED_USES}}</div>
+    <p class="advice"><strong>Best fit · </strong>{{RECOMMENDED_USES}}</p>
     {{WARNINGS_HTML}}
+    <dl class="facts">{{FACTS}}</dl>
   </section>
-
-  <section class="card" style="margin-bottom: 18px;">
+  <section class="card">
     <h2>CPU benchmark · {{CPU_WINDOW_TITLE}}</h2>
     {{CPU_RESULT_LINK}}
-    <div class="grid-4">
-      <div class="card">{{SINGLE_KPI}}</div>
-      <div class="card">{{MULTI_KPI}}</div>
-      <div class="card">{{STEAL_KPI}}</div>
-      <div class="card">
-        {{DECAY_KPI}}
-        {{FLOOR_KPI}}
-      </div>
+    <div class="kpis">
+      {{SINGLE_KPI}}
+      {{MULTI_KPI}}
+      {{STEAL_KPI}}
+      <div>{{DECAY_KPI}}{{FLOOR_KPI}}</div>
     </div>
+    {{SVG_TELEMETRY}}
     {{CPU_KERNELS}}
   </section>
-
-  {{PREFLIGHT_NOTES}}
-
-  <section class="grid-2">
-    <div class="card">
-      <h2>Stability Telemetry (Throughput &amp; %Steal)</h2>
-      <div class="svg-box">{{SVG_TELEMETRY}}</div>
-    </div>
-    <div class="card">
-      <h2>Four-Dimension Capability Profile</h2>
-      <div class="svg-box">{{SVG_RADAR}}</div>
-    </div>
-  </section>
-
   {{MEMORY_SECTION}}
-<section class="card" style="margin-bottom: 18px;">
-    <h2>Disk I/O · {{DISK_ENGINE}}</h2>
-    {{DISK_SECTION}}
-  </section>
-
-  <section class="card">
-    <h2>Network Regional Failover Probe</h2>
-    {{NET_SECTION}}
-  </section>
-
+  {{DISK_SECTION}}
+  {{NET_SECTION}}
+  {{PREFLIGHT_NOTES}}
   <details>
-    <summary>Measurement envelope · Environment &amp; provenance</summary>
-    <div style="margin-top: 12px;">
-      <table>
-        <tbody>
-          {{ENVELOPE_ROWS}}
-        </tbody>
-      </table>
-    </div>
+    <summary>Measurement envelope · Environment, mitigations &amp; provenance</summary>
+    <p>Base Tier · {{TIER_NAME}}</p>
+    <div class="radar">{{SVG_RADAR}}</div>
+    <table><tbody>{{ENVELOPE_ROWS}}</tbody></table>
   </details>
-
-  <footer>Generated locally by YABS-NG · Self-contained zero-external-request audit artifact · Diffable via `yabs-ng diff`</footer>
-</div>
+</main>
+<footer>Generated locally by YABS-NG · Self-contained audit report · Compare with <code>yabs-ng diff</code></footer>
+<pre hidden id="Markdown">{{MARKDOWN}}</pre>
+<pre hidden id="BBCode">{{BBCODE}}</pre>
+<div hidden id="zh">{{ZH}}</div>
+<script>{{SCRIPT}}</script>
 </body>
 </html>

@@ -1,0 +1,290 @@
+Audit Report|性能评测报告
+Performance Audit|性能审计
+Copy Markdown Card|复制 Markdown 卡片
+Copy BBCode Card|复制 BBCode 卡片
+Copy this card|复制此卡片
+Privacy: Redacted|隐私：已脱敏
+Privacy: Raw|隐私：原始数据
+StrictPinned|严格绑核
+LogicalSeparated|逻辑核隔离
+Best effort|尽力隔离
+SharedLightweight|轻量共享
+CPU-Only|仅 CPU
+Full|完整测试
+Audit|审计
+Low RAM|低内存
+Soak|长时测试
+Mem|内存
+Disk|磁盘
+Net-iperf3|网络 iperf3
+Net-HTTP(S)|网络 HTTP(S)
+Net-RTT|网络 RTT
+Net|网络
+Simple|简明
+Quick|快速
+Offline-First (No-Upload)|离线优先（不上传）
+Net-Hybrid|混合网络测试
+Best fit|适用场景
+PASS|通过
+WARN|告警
+WATCH|关注
+UNVERIFIED|未验证
+NOTE|提示
+SKIP|跳过
+SKIPPED|已跳过
+MEM|内存
+DISK|磁盘
+NET|网络
+Processor|处理器
+Operating system|操作系统
+Virtualization|虚拟化
+Memory|内存
+Storage|存储
+available|可用
+free|空闲
+CPU ungraded|CPU 未评级
+CPU benchmark|CPU 基准测试
+sustained window|持续测试窗口
+single-core window|单核窗口
+jitter window|抖动窗口
+Capped|达到时间上限
+Seeded Deterministic Suite|固定种子测试套件
+Official Geekbench result|Geekbench 官方结果
+Official|官方
+Jitter Probe|抖动探测
+Single-Core|单核
+Multi-Core|多核
+Avg / P95 CPU %Steal|CPU 被抢占时间占比（平均 / P95）
+Burst → Sustained Decay|突发至稳态衰减
+Throughput floor below P50|吞吐下限相对 P50 的降幅
+too few samples|样本不足
+unsupported platform|平台不支持
+permission denied|权限不足
+not exposed|未提供
+not available|不可用
+wall-clock budget reached|已达墙钟时间上限
+invalid data|数据无效
+counter reset|计数器已重置
+no CPU quota|无 CPU 配额
+insufficient memory|内存不足
+insufficient disk space|磁盘空间不足
+Stability telemetry|稳定性遥测
+Throughput · axis|吞吐量 · 纵轴
+%Steal · peak|抢占率 · 峰值
+%Steal|抢占率
+P95 floor|P95 下限
+5% Steal Threshold|5% 抢占率阈值
+Sample order|采样顺序
+Samples:|样本数：
+Frequency|频率
+Frequency in MHz|频率（MHz）
+Telemetry|稳定性遥测
+Chart|图表
+Kernel scores|计算内核得分
+Single-core|单核
+Multi-core|多核
+Kernel measurements|计算内核测量明细
+CPU kernel details|CPU 计算内核详情
+Kernel|计算内核
+Category|类别
+SC score|单核得分
+MC score|多核得分
+1T score|单线程得分
+Scaling|扩展倍率
+SC ops/s|单核 ops/s
+MC ops/s|多核 ops/s
+1T ops/s|单线程 ops/s
+Memory bandwidth and working-set latency|内存带宽与工作集延迟
+Memory bandwidth|内存带宽
+threads|线程
+thread|线程
+per array|（每个数组）
+Cache bypass supported by working-set size|工作集足以绕过缓存
+Cache may contribute|可能受缓存影响
+Cache coverage unknown|缓存覆盖情况未知
+Read|读取
+Write|写入
+Copy|复制
+Pointer chase|指针追逐
+Summary|汇总
+DRAM working set|DRAM 工作集
+Working set|工作集
+observed|已观测
+Allocation budget|分配预算
+Array target|目标数组大小
+DRAM target|DRAM 目标
+Latency samples and huge pages|延迟样本与大页
+Region|区域
+Median latency (range)|延迟中位数（范围）
+THP advice|THP 请求
+PMD THP backing|PMD 大页覆盖
+Latency step|延迟阶跃
+accepted|已接受
+rejected|已拒绝
+Disk I/O|磁盘 I/O
+during disk test|磁盘测试期间
+depth varies by workload|队列深度随负载变化
+Fallback: native-direct-mt from native-io_uring|从 native-io_uring 回退至 native-direct-mt
+Fallback: native-buffered-mt from native-io_uring|从 native-io_uring 回退至 native-buffered-mt
+Direct-IO ON|直接 I/O 已开启
+Direct-IO OFF|直接 I/O 已关闭
+Profile|负载配置
+Write evidence|写入观测
+Synced|含刷盘写速
+Large sync|大块刷盘
+Write decay|写速衰减
+Host cache suspected|疑似宿主机缓存
+Host cache unconfirmed|宿主机缓存待确认
+No host cache evidence|未发现宿主机缓存迹象
+Idle I/O PSI|空闲 I/O PSI
+During disk test|磁盘测试期间
+Throughput|吞吐量
+Completion latency|完成延迟
+Block measurements|分块测量明细
+Block/QD|块大小/QD
+Read BW (IOPS)|读带宽 (IOPS)
+Write BW (IOPS)|写带宽 (IOPS)
+Total (IOPS)|合计 (IOPS)
+P50 Lat|P50 延迟
+P99 Lat|P99 延迟
+Direct 4K response (low queue depth)|4K 直接 I/O 响应（低队列深度）
+Operations|操作次数
+Network|网络
+Offline-first policy active: zero external network requests executed.|离线优先，未发起外部网络请求。
+Regional throughput|各区域吞吐量
+Send|发送
+Receive|接收
+Recv|接收
+Retr(S/R)|重传（发/收）
+steady-state peak|稳态峰值
+Startup excluded|已排除启动期
+Peak|峰值
+Node measurements|节点测量明细
+Provider|服务商
+Endpoint|端点
+Status|状态
+Preflight notes|预检说明
+Measurement envelope · Environment, mitigations & provenance|测量条件 · 环境、漏洞缓解措施与来源
+Base Tier|基础档位
+Capability Radar|能力雷达图
+CPU health|CPU 健康状态
+4K Disk I/O|4K 磁盘 I/O
+MC Scaling|多核扩展
+Capability profile requires a completed multi-worker CPU measurement.|完成多线程 CPU 测试后可显示能力图。
+Capability profile requires a direct 4K disk result.|能力图需要 4K 直接 I/O 测试结果。
+Binary SHA256|程序 SHA256
+PRNG Seed|伪随机种子
+Kernel / Arch|系统内核 / 架构
+Distro|发行版
+Host / Primary IP|主机 / 主 IP
+Cgroup CPU Quota|Cgroup CPU 配额
+CPU model|CPU 型号
+CPU topology|CPU 拓扑
+Reference frequency|参考频率
+Virtualization extensions|虚拟化扩展
+CPU variance|CPU 波动
+Effective Avail RAM|有效可用内存
+Total RAM|总内存
+Avail RAM|可用内存
+Swap|交换空间
+Disk workdir|磁盘工作目录
+Uptime|运行时间
+Load (1/5/15m)|负载（1/5/15 分钟）
+Effective CPUset|有效 CPU 集合
+Scaling Governor|调频策略
+Mitigations Summary|漏洞缓解概况
+Mitigations Digest|漏洞缓解摘要哈希
+Observer Overhead|观测开销
+Memory Bench|内存测试
+Stage Timings|各阶段耗时
+skip|跳过
+(capped)|（已达时限）
+External Tools|外部工具
+System CPU PSI|系统 CPU PSI
+System Mem PSI|系统内存 PSI
+System I/O PSI|系统 I/O PSI
+DMI identity|DMI 标识
+Bench other CPU|评测期其他 CPU 占用
+CPU scaling|CPU 扩展倍率
+Wall-clock cap|墙钟时间上限
+Report Schema|报告格式版本
+Suite Revision|测试套件修订号
+Clocksource|时钟源
+Environment|运行环境
+Containers|容器
+Hypervisor|虚拟机监控器
+Cloud|云平台
+Balloon driver|气球驱动
+Balloon bytes|气球回收量
+KSM scanning|KSM 扫描
+KSM sharing pages|KSM 共享页
+Cgroup periods|Cgroup 限流周期
+Kernel Mitigation|内核漏洞缓解措施
+CPU Single Warm-up / Measured|单核预热 / 测量
+CPU Multi Warm-up / Measured|多核预热 / 测量
+Generated locally by YABS-NG · Self-contained audit report · Compare with|YABS-NG 本地生成 · 独立审计报告 · 对比命令
+Entry-Level|入门级
+Constrained|受限
+Upper Mid-Range|中高端
+Low-End / Legacy|入门 / 传统型
+Mid-Range / Balanced|中端 / 均衡型
+High-End / Performance|高端 / 性能型
+Flagship / Extreme|旗舰 / 极致型
+Low-End|入门
+Mid-Range|中端
+High-End|高端
+Flagship|旗舰
+Apex|顶级
+Test|项目
+Grade|评级
+Health|健康状态
+Results|结果
+SC|单核
+MC|多核
+Peak S/R|峰值发送/接收
+Min RTT|最低 RTT
+Peak retr|最高重传率
+Alert|告警
+Watch|关注
+Possible writeback cache|可能存在写回缓存
+Possible host writeback cache|可能存在宿主机写回缓存
+TCP retransmissions|TCP 重传
+Network congestion|网络拥塞
+Direct I/O unavailable|直接 I/O 不可用
+Storage pressure|存储压力
+Disk performance|磁盘性能
+Elevated latency|延迟偏高
+Memory variability or limited coverage|内存波动或覆盖不足
+Host CPU steal|宿主机 CPU 抢占
+CPU throttling or contention|CPU 限流或争用
+CPU jitter|CPU 抖动
+CPU stability|CPU 稳定性
+Network coverage|网络覆盖
+Review benchmark diagnostics|请查看测试诊断
+page backing may differ|页映射可能不同
+read failed|读取失败
+not applicable|不适用
+unavailable|不可用
+not configured|未配置
+ok|正常
+partial|部分完成
+busy|繁忙
+timeout|超时
+failed|失败
+unreachable|不可达
+download-only|仅下载
+Single CV|单核 CV
+Multi CV|多核 CV
+Confidence:|置信度：
+High|高
+Moderate|中
+Noisy|波动较大
+Total|总计
+Preflight|预检
+Yes|是
+No|否
+reported|已报告
+not reported|未报告
+Redacted|已脱敏
+unlimited|无限制
+none (100% built-in)|无（全部内置）

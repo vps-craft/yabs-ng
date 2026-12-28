@@ -329,6 +329,8 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
         let local = run.report();
         assert_eq!(local["envelope"]["redacted"], false);
         let Exchange { payload, .. } = mock.finish();
+        // Local HTML, cards and deletion credentials are never upload fields.
+        assert_eq!(payload.as_object().unwrap().len(), 2);
         assert_eq!(payload["report"]["envelope"]["redacted"], true);
         assert_eq!(payload["report"]["schema_version"], "1.4.0");
         assert_eq!(payload["report"]["suite_revision"], 11);

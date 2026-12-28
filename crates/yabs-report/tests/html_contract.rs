@@ -178,6 +178,10 @@ fn unredacted_host_kernel_and_manifest_text_cannot_inject_html_or_svg() {
     assert!(html.contains("East &amp; West &lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(html.contains("O&#39;Reilly&quot;&gt;&lt;svg onload=alert(1)&gt;"));
     assert!(html.contains("Audit Report · {{NET_SECTION}}</title>"));
+    // The only executable content is the byte-for-byte static toolbar.
+    let toolbar = concat!("<script>", include_str!("../src/templates/report.js"), "</script>");
+    assert_eq!(html.matches(toolbar).count(), 1);
+    let html = html.replace(toolbar, "");
     for raw in ["<script", "<svg onload", "\"><svg onload", "East & West", "O'Reilly"] {
         assert!(!html.contains(raw), "{raw} escaped its text context");
     }

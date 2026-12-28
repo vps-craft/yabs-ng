@@ -6,22 +6,37 @@ use yabs_core::bench_model::{
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{CpuInfo, SystemFingerprint};
 
+pub(crate) fn valid_reading(value: &f64) -> bool {
+    value.is_finite() && *value >= 0.0
+}
+
+// Preserve tiny nonzero values and keep very large labels compact.
+pub(crate) fn decimal(value: f64, precision: usize) -> String {
+    if !valid_reading(&value) {
+        "N/A".into()
+    } else if value >= 1e10 || (value > 0.0 && value < 0.5 * 10f64.powi(-(precision as i32))) {
+        format!("{value:.2e}")
+    } else {
+        format!("{value:.precision$}")
+    }
+}
+
 pub(crate) fn disk_write_evidence(disk: &DiskBenchResult, displayed_probe: Option<f64>) -> Vec<String> {
     let mut items = Vec::new();
-    if let Some(ms) = disk.fdatasync_ms {
+    if let Some(ms) = disk.fdatasync_ms.filter(valid_reading) {
         items.push(format!("fdatasync {ms:.2} ms"));
     }
-    if let Some(rate) = disk.probe_sync_write_mbps {
+    if let Some(rate) = disk.probe_sync_write_mbps.filter(valid_reading) {
         // Disk sizing already prints the sync-inclusive rate in Audit.
         let synced = format!("{rate:.1} MB/s");
         if !displayed_probe.is_some_and(|v| format!("{v:.1} MB/s") == synced) {
             items.push(format!("Synced {synced}"));
         }
     }
-    if let Some(ms) = disk.large_write_fdatasync_ms {
+    if let Some(ms) = disk.large_write_fdatasync_ms.filter(valid_reading) {
         items.push(format!("Large sync {ms:.2} ms"));
     }
-    if let Some(pct) = disk.write_burst_decay_pct {
+    if let Some(pct) = disk.write_burst_decay_pct.filter(valid_reading) {
         items.push(format!("Write decay {pct:.1}%"));
     }
     if disk.host_cache_suspected == Some(true) {
@@ -119,14 +134,14 @@ pub(crate) fn cpu_window_title(report: &ReportV1) -> String {
 }
 
 pub(crate) fn cpu_subscores(scores: &yabs_core::bench_model::CpuSubscores) -> String {
-    let mut text = format!("Int {:.0} · FP {:.0}", scores.int_single, scores.fp_single);
+    let mut text = format!("Int {} · FP {}", decimal(scores.int_single, 0), decimal(scores.fp_single, 0));
     if let Some(ai) = scores.ai_single {
-        text.push_str(&format!(" · AI {ai:.0}"));
+        text.push_str(&format!(" · AI {}", decimal(ai, 0)));
     }
     if let (Some(int), Some(fp)) = (scores.int_multi, scores.fp_multi) {
-        text.push_str(&format!(" (Multi Int {int:.0} · FP {fp:.0}"));
+        text.push_str(&format!(" (Multi Int {} · FP {}", decimal(int, 0), decimal(fp, 0)));
         if let Some(ai) = scores.ai_multi {
-            text.push_str(&format!(" · AI {ai:.0}"));
+            text.push_str(&format!(" · AI {}", decimal(ai, 0)));
         }
         text.push(')');
     }
@@ -136,10 +151,8 @@ pub(crate) fn cpu_subscores(scores: &yabs_core::bench_model::CpuSubscores) -> St
 pub(crate) fn cpu_score_text(score: f64, capped: bool, precision: usize) -> String {
     if capped {
         "N/A (capped)".into()
-    } else if score.is_finite() {
-        format!("{score:.precision$}")
     } else {
-        "N/A".into()
+        decimal(score, precision)
     }
 }
 
@@ -186,13 +199,14 @@ pub(crate) fn memory_status(report: &ReportV1) -> Option<&str> {
 
 pub(crate) fn memory_latency_step(method: &MemoryMethod, index: usize) -> Option<String> {
     let sample = &method.latency[index];
+    let transition = sample.transition_ratio.filter(|v| v.is_finite() && *v > 0.0);
     if index == 0 {
-        return sample.transition_ratio.map(|ratio| format!("{ratio:.2}x"));
+        return transition.map(|ratio| format!("{ratio:.2}x"));
     }
     // An observed tier-to-tier gap can be useful even when PMD backing was
     // different or unavailable. Keep it distinct from a verified transition.
     let previous = &method.latency[index - 1];
-    let ratio = sample.transition_ratio.or_else(|| {
+    let ratio = transition.or_else(|| {
         let effective_step = sample.working_set_bytes > previous.working_set_bytes
             && method.latency_region(previous)? != method.latency_region(sample)?
             && previous.max_latency_ns.is_finite() && previous.max_latency_ns > 0.0
@@ -329,16 +343,22 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
     }
 }
 
-pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
-    let reason = disk.engine_fallback_reason.as_deref()?;
+pub(crate) fn disk_fallback_prefix(disk: &DiskBenchResult) -> Option<&'static str> {
     let engine = disk.result_engine();
     let used_mt = disk.blocks.iter().any(|block| block.engine_tier == Some(DiskEngineTier::NativeMt))
         || (!disk.blocks.is_empty() && engine.starts_with("native-direct-mt"));
-    Some(if used_mt {
-        let target = if disk.direct_io_effective { "native-direct-mt" } else { "native-buffered-mt" };
-        format!("Fallback: {target} from native-io_uring ({reason})")
+    used_mt.then_some(if disk.direct_io_effective {
+        "Fallback: native-direct-mt from native-io_uring"
     } else {
-        reason.into()
+        "Fallback: native-buffered-mt from native-io_uring"
+    })
+}
+
+pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
+    let reason = disk.engine_fallback_reason.as_deref()?;
+    Some(match disk_fallback_prefix(disk) {
+        Some(prefix) => format!("{prefix} ({reason})"),
+        None => reason.into(),
     })
 }
 
@@ -569,7 +589,7 @@ pub(crate) fn format_metric<T>(
 }
 
 pub(crate) fn memory_latency(value: Option<f64>) -> String {
-    value.filter(|ns| *ns > 0.0).map_or_else(|| "N/A".to_string(), |ns| format!("{ns:.2} ns"))
+    value.filter(|ns| ns.is_finite() && *ns > 0.0).map_or_else(|| "N/A".to_string(), |ns| format!("{ns:.2} ns"))
 }
 
 pub(crate) fn memory_region(region: Option<yabs_core::bench_model::MemoryRegion>) -> &'static str {
