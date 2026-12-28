@@ -142,8 +142,8 @@ YABS_IPERF3_URL="$asset_url" YABS_IPERF3_SHA256="$trusted_sha256" \
 - `--no-redact` 仅作用于本地输出。共享副本重新脱敏，排除本地报告目录与文件链接，并在成功时提示 `Shared copy redacted`。
 - 上传使用 gzip，经 DNS/TCP 短超时和最多 6 秒的总预算约束，也服从整次运行墙钟预算。服务暂停、限流或连接失败时保留本地报告和原有退出码。`--json-out -` 仍只在 stdout 输出报告 JSON，分享状态走 stderr。
 - 网页的 88 列 ANSI 快照与本地渲染使用同一套分段函数和配色。短报告直接展示，完整 Audit 报告可按模块切换。终端的宽度、ASCII 或颜色选项仍由本地 CLI 控制。
-- 分享链接有有效期。请保留本地 JSON，详见[分享留存与删除边界](docs/SHARE-RETENTION.md)。
-- 用 `--html-out report.html` 保存独立的离线报告。可切换主题、展开原始测量和来源信息，或复制 Markdown / BBCode 卡片。卡片只使用固定标签与数值，告警显示摘要。完整 HTML 会保留本地审计信息，尤其是 `--no-redact` 生成的原始报告，请勿直接公开。
+- 分享链接默认永久保存，可凭删除令牌随时删除。仍建议保留本地 JSON 作为离线归档，详见[分享留存与删除边界](docs/SHARE-RETENTION.md)。
+- 用 `--html-out report.html` 保存独立的离线报告。可切换中英文与深浅主题、展开原始测量和来源信息，或复制 Markdown / BBCode 卡片。卡片只使用固定标签与数值，告警显示摘要。完整 HTML 会保留本地审计信息，尤其是 `--no-redact` 生成的原始报告，请勿直接公开。
 
 
 ## 安装方式

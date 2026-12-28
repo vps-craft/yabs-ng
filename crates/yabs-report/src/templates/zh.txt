@@ -204,6 +204,7 @@ System CPU PSI|系统 CPU PSI
 System Mem PSI|系统内存 PSI
 System I/O PSI|系统 I/O PSI
 DMI identity|DMI 标识
+Bench other CPU|评测期其他 CPU 占用
 CPU scaling|CPU 扩展倍率
 Wall-clock cap|墙钟时间上限
 Report Schema|报告格式版本

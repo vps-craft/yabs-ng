@@ -874,6 +874,13 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             ));
         }
     }
+    if let Some(busy) = report
+        .stability
+        .bench_other_cpu_busy_pct
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        rows.push(("Bench other CPU", format!("{busy:.1}%")));
+    }
     if let Some(ratio) = report
         .cpu
         .scaling()
