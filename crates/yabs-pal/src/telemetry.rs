@@ -3,6 +3,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use yabs_core::metric::{Metric, UnavailReason};
 
+mod cpu_time;
+pub use cpu_time::CpuTimeSnapshot;
+
 pub struct HotReaders {
     proc_stat: Metric<File>,
     cg_cpu_stat: Metric<File>,
@@ -198,6 +201,10 @@ fn cpu_ticks(line: &str) -> Option<(u64, u64, u64)> {
     if iter.next()? != "cpu" {
         return None;
     }
+    cpu_counters(iter)
+}
+
+fn cpu_counters<'a>(mut iter: impl Iterator<Item = &'a str>) -> Option<(u64, u64, u64)> {
     // The kernel already includes guest time in user/nice.
     let mut total = 0u64;
     let mut steal = 0;

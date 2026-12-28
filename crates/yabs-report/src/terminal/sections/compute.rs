@@ -259,6 +259,9 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     if let Some(busy) = tel.idle_cpu_busy_pct {
         throttling.push(format!("Idle-window CPU busy {busy:.1}%"));
     }
+    if let Some(busy) = tel.bench_other_cpu_busy_pct {
+        throttling.push(format!("Bench other CPU {busy:.1}%"));
+    }
     throttling.extend([
             format!("System Mem PSI {}", metric(tel.psi_mem_some_pct, 2.0, 5.0)),
             format!(

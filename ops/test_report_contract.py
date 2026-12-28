@@ -20,12 +20,16 @@ class WriterContractTest(unittest.TestCase):
         stability = self.report["stability"]
         memory = self.report["memory"]["method"]
         stability["idle_cpu_busy_pct"] = 0.0
+        stability["bench_other_cpu_busy_pct"] = 100.0
         memory["bandwidth_cv_pct"] = [0.0, 11.5, 120.0]
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
         for parent, key, invalid in [
             (stability, "idle_cpu_busy_pct", -1),
             (stability, "idle_cpu_busy_pct", 101),
+            (stability, "bench_other_cpu_busy_pct", -0.1),
+            (stability, "bench_other_cpu_busy_pct", 100.1),
+            (stability, "bench_other_cpu_busy_pct", None),
             (memory, "bandwidth_cv_pct", [1.0, 2.0]),
             (memory, "bandwidth_cv_pct", [1.0, 2.0, -0.1]),
         ]:
