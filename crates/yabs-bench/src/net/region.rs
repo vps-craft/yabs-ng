@@ -42,7 +42,7 @@ pub(super) fn measure(
         let is_iperf = node.protocol == Protocol::Iperf3 && !cfg.rtt_only;
         if is_aborted()
             || time_left(deadline).is_zero()
-            || (is_iperf && !missing_iperf && !iperf::has_attempt_budget(deadline))
+            || (is_iperf && !missing_iperf && !iperf::has_attempt_budget(deadline, cfg.quick))
         {
             capped = true;
             break;
@@ -53,7 +53,10 @@ pub(super) fn measure(
         } else {
             let budget = if is_iperf {
                 let now = Instant::now();
-                mirror_budget(now, deadline, count - index - 1).capped_at(now + MIRROR_CAP)
+                // Quick already has a fair regional deadline. Reserving 8 s
+                // per backup here would strand the primary's reverse transfer.
+                let later = if cfg.quick { 0 } else { count - index - 1 };
+                mirror_budget(now, deadline, later).capped_at(now + MIRROR_CAP)
             } else {
                 deadline.into()
             };

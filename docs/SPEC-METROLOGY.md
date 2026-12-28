@@ -374,9 +374,32 @@ or less, host caching can inflate large-block throughput.
 
 ### TCP throughput and retransmissions
 
-Plan each iperf3 direction within its existing mirror and region deadlines.
-Reserve 450 ms for cleanup plus 3.5 s for control traffic (4.5 s at RTT
-≥ 100 ms). Protect the reverse minimum when the pair fits. The timeout
+Quick `--net` selects EU-West and US-East by name from the built-in or
+validated automatic catalog. The built-in pools each have three distinct mirror operators.
+`--full`, `--soak` and `--net --all-regions` also select AP-East and US-West.
+`-r` / `--reduce-net` selects the two core regions. An explicit `--net-manifest`
+retains all its own regions. Coverage flags do not extend the wall clock.
+
+When iperf3 is available, Quick targets 10.25 s per region. For example,
+with 25 s remaining and the automatic manifest enabled, dual-stack HTTP
+and its backups share up to 3 s, manifest lookup up to 1.5 s, leaving
+20.5 s for the two regions. A duplex HTTP source gives the download at
+most half its remaining window. Unused time carries forward. Quick divides
+the remaining time among pending regions, targeting at least one viable
+slot even for large catalogs. All ports and mirrors share the same regional
+deadline. HTTP-only and RTT-only runs keep their previous time limits.
+
+Quick caps initial regional connection sampling at 1.2 s. After sampling
+and on every port retry, require enough time for two 2 s transfers, both
+control and cleanup allowances and 100 ms of scheduling margin. Each
+direction reserves 450 ms for cleanup plus 3.5 s for control traffic
+(4.5 s at RTT ≥ 100 ms). If those control allowances prevent a pair,
+Quick tries 1.5 s (2 s at RTT ≥ 100 ms). If even this pair cannot fit,
+skip the attempt before Send. A genuine one-way failure still preserves the
+successful measurement. Full and Soak retain their original 60 s network
+cap, 30 s region cap, 16 s mirror cap and control allowances.
+
+Protect the reverse minimum when the pair fits. The timeout
 includes both the omitted startup and the measured interval plus control
 time. Use `-O 1` when at least two measured seconds remain. At RTT ≥ 100 ms
 prefer `-O 2` when three measured seconds still fit. With only the minimum

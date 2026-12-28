@@ -15,11 +15,10 @@ pub(super) fn select(
     deadline: Instant,
 ) -> (Vec<Node>, NetworkManifestSource) {
     if let Some(nodes) = url.and_then(|url| fetch(url, dialer, deadline)) {
-        let omitted = reduced.then(|| catalog::core_regions().last()).flatten();
         return (
             nodes
                 .into_iter()
-                .filter(|node| Some(node.region.as_str()) != omitted)
+                .filter(|node| !reduced || crate::net_mirrors::QUICK_REGIONS.contains(&node.region.as_str()))
                 .collect(),
             NetworkManifestSource::Remote,
         );

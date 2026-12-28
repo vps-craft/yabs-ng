@@ -363,10 +363,12 @@ pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
 }
 
 pub(crate) fn iperf3_note(note: &str) -> bool {
-    note.contains(IPERF3_MISSING_NOTE)
+    note.contains("Quick --net:")
+        || note.contains(IPERF3_MISSING_NOTE)
         || note.contains("iperf3 source:")
         || note.contains("iperf3 auto-install")
         || note.contains("iperf3 failover:")
+        || note.contains("iperf3 regional time limit")
         || note.contains("Network probe budget exhausted")
 }
 

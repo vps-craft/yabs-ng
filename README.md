@@ -19,7 +19,7 @@
 curl -fsSL https://raw.githubusercontent.com/vps-craft/yabs-ng/main/run.sh | sh
 ```
 
-**2. 快速体检 + 网络测速** — 内置 HTTP(S) 优先使用 Cloudflare Anycast，失败或只测得单向时尝试 Hetzner、Vultr、OVHcloud，并按实际来源记录 TCP 延迟、抖动和吞吐。可用的 `iperf3` 会额外测试所有配置区域｜零落盘
+**2. 快速体检 + 网络测速** — 内置 HTTP(S) 优先使用 Cloudflare Anycast，失败或只测得单向时尝试 Hetzner、Vultr、OVHcloud，并按实际来源记录 TCP 延迟、抖动和吞吐。`iperf3` 可用时默认测 EU-West、US-East 两个核心区域。完整四区请用 `--full` 或 `--net --all-regions`｜零落盘
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vps-craft/yabs-ng/main/run.sh | sh -s -- --net
@@ -100,14 +100,15 @@ yabs-ng run --max-duration 45 --disk-size 128
 4. **磁盘真实响应与防作弊直写（`Disk`）**
    - 使用不可压缩 ChaCha8 数据流绕过透明压缩与缓存作弊，优先走 `fio` → 内置 Linux `io_uring` → 多线程 `O_DIRECT` 自动降级。
    - 单独运行 `4 KiB QD1 / QD4` 随机读写测低队列尾延迟。吞吐表记录 `4K / 64K / 512K / 1M` 的 `50/50 randrw` 读写合计带宽、IOPS 与 P50/P99。正式测试前以 500 ms 预探测决定是否缩容，空闲和压测期间的 I/O PSI 分开记录。
-5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
+5. **双栈网络测速（`Network`，`--net` / `--full` / `--soak` 启用）**
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
-   - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。结果表的 `IP` 列标记实际使用的 `v4` / `v6`。
+   - 双栈主机在自动模式下并行测试 Cloudflare 的 IPv4 和 IPv6，共用一个截止时间。其他自动选址的双栈 HTTP(S) 请求优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。结果表的 `IP` 列标记实际使用的 `v4` / `v6`。
    - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。安装预算上限为 60 秒，并受整次运行的剩余墙钟预算约束。
    - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。Linux 上可用 [`--fetch-tools`](#临时静态-iperf3) 优先获取静态 `iperf3`。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
    - 启用区域 `iperf3` 测速且预算充足时，CLI 静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录区域测速采用的清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
-   - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。每个区域按同区镜像顺序容错，单区域最多 30 秒，网络阶段最多 60 秒。占线时轮换端口，不可达或超时则切换镜像。传输每方向至少 2 秒，保留 3.5 秒控制和收尾时间，RTT 达到 100ms 时保留 4.5 秒。全部候选均明确占线时标记 `busy`，评级仅作备注。
+   - **Quick `--net` 默认测 EU-West 和 US-East**，内置清单中每区均有三家运营商可供切换。`--full`、`--soak` 或 `--net --all-regions` 加测 AP-East、US-West。`-r` / `--reduce-net` 显式选择两区，不能与 `--all-regions` 并用。显式 `--net-manifest` 按自定义清单探测全部区域。区域选择独立于 Cloudflare 等 HTTP(S) 测速。
+   - **网络阶段最多 60 秒**，单区最多 30 秒，均受整次运行剩余时间限制。Quick 按剩余区域分配时间。若预算无法容纳每方向至少 2 秒的传输以及控制和收尾时间，Quick 会在发送前跳过该次测速并标注预算限制。`--all-regions` 不延长 Quick 的总预算，需要完整覆盖时建议使用 `--full`。占线时轮换端口，不可达或超时则切换镜像。全部候选均明确占线时标记 `busy`，评级仅作备注。
    - `yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确占线时最多尝试三个端口。定时巡检从同一清单检查全部镜像并保留 30 天的 JSON 结果。
    - 每 6 小时另行检查已发布清单的 TCP 与 iperf3 控制握手。使用 Python 3.10+ 和 `jsonschema` 运行 `python3 ops/manifest_health.py --json-out report.json --filtered-out candidate.json`。可用 `--manifest catalog.json --dry-run` 离线检查本地清单，用 `--previous previous.json` 延续失败计数。忙率为占线回复占有效握手回复的比例。连续两次不可用会在 Actions 摘要中告警。候选文件仅含 iperf3 节点，整区不可用时保留原池，不自动发布。
 6. **综合评级与落地建议（`VERDICT`）**

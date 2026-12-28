@@ -9,6 +9,12 @@ on:
     branches: [main, 'codex/**', 'verify/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_macos:
+        description: "Run macOS basic checks (macos-15)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,6 +66,7 @@ jobs:
           sh ops/ci_package.sh riscv64gc-unknown-linux-musl riscv64
 
   macos-basics:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_macos
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7.0.1

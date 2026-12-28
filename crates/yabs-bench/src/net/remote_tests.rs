@@ -61,9 +61,11 @@ fn payload() -> Manifest {
 fn downloads_the_remote_order_and_probes_its_first_mirror() {
     let mut manifest = payload();
     manifest.nodes.swap(0, 1);
+    // A non-core region can head a valid automatic catalog.
+    manifest.nodes.rotate_right(3);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
-    let first = &mut manifest.nodes[0];
+    let first = &mut manifest.nodes[3];
     first.port = Some(address.port());
     first.port_max = None;
     let host = first.host.clone().unwrap();
@@ -74,6 +76,7 @@ fn downloads_the_remote_order_and_probes_its_first_mirror() {
     );
     let cfg = NetBenchConfig {
         offline: false,
+        quick: false,
         reduced: true,
         rtt_only: true,
         ip_family: IpFamily::Ipv4Only,
@@ -94,7 +97,9 @@ fn downloads_the_remote_order_and_probes_its_first_mirror() {
     );
     server.join().unwrap();
     assert_eq!(source, NetworkManifestSource::Remote);
-    assert!(nodes.iter().all(|node| node.region != "US-West"));
+    assert_eq!(nodes.len(), 6);
+    assert!(nodes[..3].iter().all(|node| node.region == "EU-West"));
+    assert!(nodes[3..].iter().all(|node| node.region == "US-East"));
     assert_eq!(nodes[0].host.as_deref(), Some(host.as_str()));
     let dialer = dialer.public_only();
     for node in nodes.iter().take_while(|node| node.region == "EU-West") {

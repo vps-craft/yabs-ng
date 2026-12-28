@@ -289,7 +289,8 @@ def group_b(matrix):
                 and tokens[0].name in result.stdout, "share status missing")
 
         for name, path, flags, extra, count, source in (
-            ("accepted", "/remote", (), {}, 1, "remote"),
+            ("quick", "/remote", (), {}, 1, "remote"),
+            ("accepted", "/remote", ("--all-regions",), {}, 1, "remote"),
             ("404", "/missing", (), {}, 1, "builtin"),
             ("timeout", "/slow-manifest", (), {}, 1, "builtin"),
             ("disabled-flag", "/remote", ("--no-remote-manifest",), {}, 0, "builtin"),
@@ -306,7 +307,10 @@ def group_b(matrix):
             require(network.get("manifest_source") == source, f"{name}: unexpected manifest source")
             if source == "remote":
                 require([node["region"] for node in network["nodes"] if node["engine"] == "iperf3"]
-                        == list(CORE_REGIONS), "remote mirror order was not applied")
+                        == list(CORE_REGIONS[:2] if name == "quick" else CORE_REGIONS), "remote mirror order was not applied")
+                if name == "quick":
+                    require("2 core regions" in network["note"] and "--all-regions" in result.stdout,
+                            "Quick regional coverage missing from JSON or Audit")
             if source is None:
                 require("Regional tests skipped" in network["note"] and "Manifest " not in result.stdout,
                         "missing iperf3 run reported a regional manifest")
