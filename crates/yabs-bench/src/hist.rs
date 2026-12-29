@@ -4,7 +4,7 @@ const MAX_OCTAVES: usize = 32; // covers 2^38 ns (~275 s) for clat
 const NUM_BUCKETS: usize = SUB_BUCKETS + MAX_OCTAVES * SUB_BUCKETS + 1;
 
 /// 固定内存占用的对数线性延迟直方图（~16.5 KiB）：
-/// 100% 覆盖高速 NVMe 全程百万级 I/O 尾延迟，零堆扩容抖动且支持多线程 O(1) 合并。
+/// 覆盖高速 NVMe 百万级 I/O 尾延迟采样，固定容量零堆扩容且支持多线程 O(1) 合并。
 #[derive(Debug, Clone)]
 pub struct LatencyHistogram {
     buckets: Vec<u64>,

@@ -10,8 +10,6 @@ use yabs_supplychain::verify::{compute_file_sha256, verify_or_enforce_policy};
 mod iperf_install;
 mod static_iperf3;
 
-const FIO_RELEASE_TAG: &str = "fio-3.42";
-
 pub struct ToolResolveConfig<'a> {
     pub fetch_missing: bool,
     pub offline: bool,
@@ -123,15 +121,6 @@ impl ResolvedTools {
         });
     }
 }
-pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
-    match rust_arch {
-        "x86_64" => Some("x64"),
-        "aarch64" => Some("aarch64"),
-        "riscv64" => Some("riscv64"),
-        _ => None,
-    }
-}
-
 pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
     let mut out = ResolvedTools {
         fio_bin: None,
@@ -168,11 +157,14 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         return out;
     }
 
-    let Some(yabs_arch) = yabs_upstream_arch(std::env::consts::ARCH) else {
-        out.notes.push(format!(
-            "No prebuilt fio binaries available for arch '{}'",
-            std::env::consts::ARCH
-        ));
+    let Some(entry) = cfg
+        .manifest
+        .and_then(|m| m.find("fio", std::env::consts::ARCH))
+    else {
+        out.notes.push(
+            "fio fetch skipped: configure a signed --manifest entry for fio (or install fio locally); using built-in disk engine"
+                .to_string(),
+        );
         return out;
     };
 
@@ -184,10 +176,13 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         }
     };
 
-    let default_url = format!(
-        "https://github.com/masonr/yet-another-bench-script/releases/download/{FIO_RELEASE_TAG}/fio_{yabs_arch}"
-    );
-    match fetch_one("fio", &default_url, guard.path(), cfg.manifest, cfg.allow_unverified) {
+    match fetch_one(
+        "fio",
+        &entry.url,
+        Some(&entry.sha256),
+        guard.path(),
+        cfg.allow_unverified,
+    ) {
         Ok((bin_path, prov)) => {
             out.fio_bin = Some(bin_path);
             out.provenance.push(prov);
@@ -200,15 +195,11 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
 
 fn fetch_one(
     name: &str,
-    default_url: &str,
+    url: &str,
+    expected_sha: Option<&str>,
     dir: &std::path::Path,
-    manifest: Option<&ComponentManifest>,
     allow_unverified: bool,
 ) -> Result<(String, ToolProvenance), String> {
-    let entry = manifest.and_then(|m| m.find(name, std::env::consts::ARCH));
-    let url = entry.map(|e| e.url.as_str()).unwrap_or(default_url);
-    let expected_sha = entry.map(|e| e.sha256.as_str());
-
     let dest = dir.join(name);
     download_file(url, &dest, 60)?;
 
@@ -238,10 +229,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_rust_arches_to_yabs_release_names() {
-        assert_eq!(yabs_upstream_arch("x86_64"), Some("x64"));
-        assert_eq!(yabs_upstream_arch("aarch64"), Some("aarch64"));
-        assert_eq!(yabs_upstream_arch("riscv64"), Some("riscv64"));
+    fn fio_fetch_requires_signed_manifest_instead_of_third_party_default_url() {
+        let resolved = resolve_external_tools(&ToolResolveConfig {
+            fetch_missing: true,
+            offline: false,
+            allow_unverified: true,
+            manifest: None,
+            need_fio: true,
+            need_iperf3: false,
+            iperf3_window: Duration::from_secs(1),
+            auto_install_iperf3: false,
+        });
+        if resolved.fio_bin.is_none() {
+            assert!(resolved
+                .notes
+                .iter()
+                .any(|note| note.contains("configure a signed --manifest entry for fio")));
+        }
     }
 
     #[test]

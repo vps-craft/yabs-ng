@@ -229,12 +229,12 @@ Upper Mid-Range|中高端
 Low-End / Legacy|入门 / 传统型
 Mid-Range / Balanced|中端 / 均衡型
 High-End / Performance|高端 / 性能型
-Flagship / Extreme|旗舰 / 极致型
+Flagship / Extreme|旗舰 / 高性能型
 Low-End|入门
 Mid-Range|中端
 High-End|高端
 Flagship|旗舰
-Apex|顶级
+Apex|超旗舰
 Test|项目
 Grade|评级
 Health|健康状态
@@ -287,4 +287,4 @@ reported|已报告
 not reported|未报告
 Redacted|已脱敏
 unlimited|无限制
-none (100% built-in)|无（全部内置）
+none (built-in only)|无（全部内置）

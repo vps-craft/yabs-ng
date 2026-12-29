@@ -847,7 +847,7 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         (
             "External Tools",
             if e.external_tools.is_empty() {
-                "none (100% built-in)".to_string()
+                "none (built-in only)".to_string()
             } else {
                 e.external_tools
                     .iter()
