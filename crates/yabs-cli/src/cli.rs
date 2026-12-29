@@ -23,7 +23,8 @@ impl From<ColorArg> for ColorMode {
 #[command(
     name = "yabs-ng",
     version,
-    about = "Deterministic Performance Instrument (Offline-First & Privacy-by-Design)"
+    about = "Deterministic Performance Instrument (Offline-First & Privacy-by-Design)",
+    long_about = "Deterministic Performance Instrument (Offline-First & Privacy-by-Design).\n\nAuthorized use only: intended for benchmarking hosts and endpoints you own or are explicitly authorized to test.\nThird-party product and company names are trademarks of their respective owners; yabs-ng is independent and unaffiliated."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -105,7 +106,7 @@ pub struct RunArgs {
     /// Limit the total benchmark wall clock in seconds
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
     pub max_duration: Option<u64>,
-    /// Versioned network endpoint manifest from a local file, HTTPS URL, or loopback HTTP URL
+    /// Versioned network endpoint manifest for authorized endpoints (local file, HTTPS URL, or loopback HTTP URL)
     #[arg(long)]
     pub net_manifest: Option<String>,
     /// Use the built-in public mirrors instead of fetching the automatic manifest
@@ -141,7 +142,7 @@ pub struct RunArgs {
     /// Timeout in seconds for official Geekbench execution (default 1800s / 30m)
     #[arg(long, default_value_t = 1800)]
     pub gb_timeout: u64,
-    /// Fetch missing tools into a private temporary directory (iperf3 prefers a pinned static Linux binary)
+    /// Fetch missing tools into a private temporary directory (requires a signed --manifest, or YABS_IPERF3_URL/SHA256 for iperf3)
     #[arg(long, default_value_t = false)]
     pub fetch_tools: bool,
     /// Path to Ed25519-signed component manifest JSON for zero-trust tool fetching

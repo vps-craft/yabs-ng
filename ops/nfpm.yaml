@@ -16,3 +16,7 @@ contents:
     dst: "/usr/bin/yabs-ng"
     file_info:
       mode: 0755
+  - src: "LICENSE"
+    dst: "/usr/share/doc/yabs-ng/LICENSE"
+    file_info:
+      mode: 0644

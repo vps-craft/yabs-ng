@@ -110,6 +110,7 @@ yabs-ng diff before.json after.json --mode regression --fail-on-regression 10 --
 - **公共节点。** 第三方测速节点可能占线、限速，部分线路的 IPv6 也可能不可达。Quick 默认只测两区，为双向传输留出时间。缺测方向的速率未知，判断服务器端口能力前应复测相关线路。
 - **平台。** 主要面向 Linux。macOS 有原生主机探针，FreeBSD 的验证范围包括平台抽象层编译检查。两者均无法使用 Linux 的 `io_uring`、PSI、cgroup 和 `%steal` 采集路径。老内核、容器或 seccomp 限制也可能影响 Linux 下的可观测性。解读零值前，先检查是否出现引擎回退、字段缺失或 `N/A`。
 - **时段与样本。** 单次测量只覆盖当时的观测窗口。要排查晚高峰波动，需在高峰和低谷分别复测。CLI 目前没有多机 `matrix` 排名，也未提供大规模公开硬件分位基线。
+- **授权使用边界。** 仅限用于测量自有或已获明确授权的主机与网络端点。请勿利用 `--net-manifest` 或自动化脚本对未授权第三方目标发起探测或负载测试。
 - **兼容性。** Schema 1.4.0 保留对历史报告的向后读取兼容性。工具版本、报告格式和负载修订号分别演进。0.x 阶段的 CLI 交互、文档和可视化展示仍会调整。
 
 ## 隐私、留存与删除
@@ -129,3 +130,5 @@ CLI 先写入指定的本地报告，再向[默认分享服务](https://yabs-ng.
 - [分享留存与删除边界](./docs/SHARE-RETENTION.md) · [更新日志](./CHANGELOG.md) · [贡献指南](./CONTRIBUTING.md)
 
 [提交问题](https://github.com/vps-craft/yabs-ng/issues)时，请说明版本、执行命令、内核、虚拟化环境或容器限制、预期行为和实际现象。方便时请附上已检查并脱敏的 JSON 或 `--audit` 输出，便于复现。
+
+本项目基于 [MIT 协议](./LICENSE) 开源。文中及测试所涉第三方产品与公司名称（包括 Geekbench、Cloudflare、Leaseweb、Eranium、Apple、Linux 等）均为其各自所有者的商标；yabs-ng 为独立开源项目，与上述各方无隶属或背书关系。

@@ -110,6 +110,7 @@ The second command exits with code 2 when a regression reaches 10% and exceeds t
 - **Public endpoints.** Third-party servers can be busy, rate-limited or unreachable over IPv6. Quick favors two regions to leave room for both directions. A missing direction is unknown. Retest the relevant route before drawing conclusions about the server port.
 - **Platform.** Linux is the primary target. macOS has native host probes. FreeBSD coverage includes a compile check of the platform layer. Neither supplies the Linux `io_uring`, PSI, cgroup or `%steal` data paths. Old kernels, containers and seccomp restrictions can also limit visibility on Linux. Look for fallback engines, omitted fields or `N/A` before interpreting a zero.
 - **Time and population.** A single run samples one interval. Repeat at peak and off-peak hours for time-of-day effects. The CLI has no multi-host `matrix` ranking or large public hardware percentile baseline.
+- **Authorized use.** Intended solely for benchmarking hosts and network endpoints you own or are explicitly authorized to test. Do not use `--net-manifest` or automation scripts to probe or load-test unauthorized third-party targets.
 - **Compatibility.** Schema 1.4.0 retains backward reading support for historical reports. Tool version, wire format and workload revision evolve independently. CLI behavior, documentation and visual presentation may change during 0.x.
 
 ## Privacy, retention and deletion
@@ -129,3 +130,5 @@ Save the `.delete-token` file (mode `0600`) at the path printed by the CLI, norm
 - [Sharing and deletion policy](./docs/SHARE-RETENTION.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
 
 For reproducible [bug reports](https://github.com/vps-craft/yabs-ng/issues), include the version, command, kernel, virtualization or container limits, expected behavior and what you observed. Attach reviewed, redacted JSON or `--audit` output when possible.
+
+Released under the [MIT License](./LICENSE). Third-party product and company names (including Geekbench, Cloudflare, Leaseweb, Eranium, Apple, and Linux) are trademarks of their respective owners; yabs-ng is an independent project and is not affiliated with or endorsed by them.
