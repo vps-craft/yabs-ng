@@ -27,8 +27,8 @@
                       iperf3 (unpinned, local-path, 12345678...cdef)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (Capped · 6.0s SC / 0ms MC)
-  Processor         : ARM Neoverse N2 (4 logical available)
-                      3000 MHz max │ AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+  Processor         : ARM Neoverse N2 (4 logical available) │ 3000 MHz max
+                      AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
   Score             : Single-Core 4780.0 │ Multi-Core N/A (capped) [Native Index · NEON]
   CPU Windows       : Single warm-up 800ms / measured 6.0s
                       Multi warm-up 0ms / measured 0ms

@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn kvm_1t_slow_full_prefill_fits_in_four_seconds_at_the_observed_rate() {
+    fn slow_kvm_full_prefill_fits_in_four_seconds_at_the_observed_rate() {
         let estimate = DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0), ..Default::default() };
         let full = select_profile(estimate, 256, false, true, 4096);
         let quick = select_profile(estimate, 256, false, false, 4096);

@@ -1,6 +1,6 @@
 # YABS-NG v0.8.4-dev Distribution Package Smoke Tests
 
-**Version:** `v0.8.4-dev` · **Ref:** `verify/v0.8.4-ci` · **Commit:** `82e8254` · **Date (UTC):** `2026-12-10 09:13 UTC` · **Installation and smoke tests passed:** `19/19` · **Workflow:** [GitHub Actions Run](https://github.com/vps-craft/yabs-ng/actions/runs/48510864110)
+**Version:** `v0.8.4-dev` · **Ref:** `verify/v0.8.4-ci` · **Commit:** `82e8254` · **Date (UTC):** `2026-12-10 09:13 UTC` · **Installation and smoke tests passed:** `19/19` · **Workflow:** GitHub Actions Run `48510864110`
 
 Each container uses the runner kernel and runs a short CPU-only measurement. Scores are observations on the assigned runners.
 

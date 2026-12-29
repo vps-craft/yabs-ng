@@ -439,7 +439,7 @@ fn cache_labels_account_for_observed_latency_on_kvm_and_preserve_apple_l2() {
     let mut report = linux_report();
     for (host, baseline, measured, l2_mib, llc_mib, expected, label) in [
         ("KVM-A", 5.81, 138.60, 4, Some(16), Llc, "LLC"),
-        ("Ion", 4.13, 22.88, 4, Some(16), Llc, "LLC"),
+        ("KVM-B", 4.13, 22.88, 4, Some(16), Llc, "LLC"),
         ("M4 Pro", 4.13, 6.51, 16, Some(16), L2, "L2"),
         ("LLC smaller than footprint", 5.81, 138.60, 4, Some(1), Dram, "DRAM working set"),
     ] {

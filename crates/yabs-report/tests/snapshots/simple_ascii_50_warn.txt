@@ -6,8 +6,7 @@ Mode: Net-iperf3 . Privacy: Redacted
 > PERFORMANCE SUMMARY
   System      : Ubuntu 24.04.5 LTS | aarch64 |
                 Docker | KVM
-  CPU         : ARM Neoverse N2
-                Cobalt) (4 vCPU)
+  CPU         : ARM Neoverse N2 (4 vCPU)
                 Single 1850
                 Multi 4921 (3T . 2.66x)
                 [Native . AVX2]

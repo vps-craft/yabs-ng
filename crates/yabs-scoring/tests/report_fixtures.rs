@@ -304,7 +304,7 @@ fn failed_disk_work_is_distinct_from_a_planned_skip() {
 }
 
 #[test]
-fn kvm_1t_jitter_and_storage_findings_drive_separate_advice() {
+fn kvm_jitter_and_storage_findings_drive_separate_advice() {
     use yabs_core::metric::Metric;
     use yabs_core::rating::StabilityTelemetry;
 

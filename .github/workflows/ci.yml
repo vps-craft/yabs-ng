@@ -31,10 +31,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Install Schema, POSIX and RISC-V packaging tooling
         run: |
-          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          set -eu
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
-          sudo apt-get install -y python3-jsonschema shellcheck busybox gcc-riscv64-linux-gnu nfpm
+          sudo apt-get install -y python3-jsonschema shellcheck busybox gcc-riscv64-linux-gnu
+          nfpm_asset="nfpm_2.49.0_Linux_x86_64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 90 \
+            "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/$nfpm_asset" -o "$RUNNER_TEMP/$nfpm_asset"
+          printf '2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7  %s\n' "$RUNNER_TEMP/$nfpm_asset" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$nfpm_asset" -C "$RUNNER_TEMP" nfpm
+          sudo install -m 0755 "$RUNNER_TEMP/nfpm" /usr/local/bin/nfpm
       - name: ShellCheck and POSIX bootstrap under dash and BusyBox ash
         run: |
           sh -n run.sh
@@ -219,10 +225,16 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Install musl linker and nfpm
         run: |
-          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          set -eu
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
-          sudo apt-get install -y musl-tools nfpm
+          sudo apt-get install -y musl-tools
+          nfpm_asset="nfpm_2.49.0_Linux_x86_64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 90 \
+            "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/$nfpm_asset" -o "$RUNNER_TEMP/$nfpm_asset"
+          printf '2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7  %s\n' "$RUNNER_TEMP/$nfpm_asset" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$nfpm_asset" -C "$RUNNER_TEMP" nfpm
+          sudo install -m 0755 "$RUNNER_TEMP/nfpm" /usr/local/bin/nfpm
       - name: Build x86_64 static binary and deb/rpm/apk/archlinux packages
         run: |
           set -eu
@@ -724,10 +736,15 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: |
           set -eu
-          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
-          sudo apt-get install -y musl-tools nfpm python3-jsonschema
+          sudo apt-get install -y musl-tools python3-jsonschema
+          nfpm_asset="nfpm_2.49.0_Linux_arm64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 90 \
+            "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/$nfpm_asset" -o "$RUNNER_TEMP/$nfpm_asset"
+          printf 'd4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c  %s\n' "$RUNNER_TEMP/$nfpm_asset" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$nfpm_asset" -C "$RUNNER_TEMP" nfpm
+          sudo install -m 0755 "$RUNNER_TEMP/nfpm" /usr/local/bin/nfpm
           cargo build --release --locked --target aarch64-unknown-linux-musl -p yabs-cli
           sh ops/ci_package.sh aarch64-unknown-linux-musl arm64
       - name: Upload ARM64 binary and packages

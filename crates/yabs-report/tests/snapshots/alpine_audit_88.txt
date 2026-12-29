@@ -30,8 +30,8 @@
                       iperf3 (unpinned, local-path, 12345678...cdef)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
-  Processor         : ARM Neoverse N2 (4 logical available)
-                      3000 MHz max │ AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+  Processor         : ARM Neoverse N2 (4 logical available) │ 3000 MHz max
+                      AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
   Score             : Single-Core 1850.4 │ Multi-Core 4920.8 (3T) [Native Index · AVX2]
                       2.66x scaling
   Sustained         : P50 4810.2 │ P95 floor 4120.5 (14.3% below P50)

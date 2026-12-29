@@ -340,9 +340,9 @@ fn local_load_uses_live_work_before_one_minute_load() {
     let measured = |v| Some(Metric::Measured(v));
     let unavailable = Some(Metric::Unavailable(UnavailReason::KernelUnexposed));
     for (case, load, idle, other, psi, sc, mc, self_induced, expected) in [
-        ("kvm_std quiet", 0.62, Some(0.0), Some(0.2), unavailable, None, None, false, false),
+        ("quiet kvm baseline", 0.62, Some(0.0), Some(0.2), unavailable, None, None, false, false),
         ("CI residual load", 0.56, Some(0.0), Some(0.3), measured(0.0), None, measured(24.6), false, false),
-        ("kvm_1t busy baseline", 0.08, Some(94.7), Some(0.0), measured(32.3), None, measured(8.0), false, true),
+        ("busy kvm baseline", 0.08, Some(94.7), Some(0.0), measured(32.3), None, measured(8.0), false, true),
         ("intermittent", 0.2, Some(0.0), Some(15.0), measured(0.0), None, measured(10.0), false, true),
         ("XanMod burst", 0.1, Some(40.0), Some(18.0), unavailable, None, None, false, true),
         ("no PSI idle only", 0.1, Some(20.0), None, unavailable, None, None, false, true),

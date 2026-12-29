@@ -3,7 +3,7 @@
   "ref_name": "verify/v0.8.4-ci",
   "sha": "82e825443582c667f22cba5773fe9414ef920bd9",
   "timestamp_utc": "2026-12-10 09:13 UTC",
-  "run_url": "https://github.com/vps-craft/yabs-ng/actions/runs/48510864110",
+  "run_url": "archived-ci-run:48510864110",
   "summary_rows": [
     {
       "image": "ubuntu:22.04",

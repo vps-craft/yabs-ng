@@ -1,6 +1,6 @@
 # YABS-NG v0.7.3 CI Distro Matrix Summary
 
-**Version:** `v0.7.3` · **Ref:** `main` · **Commit:** `6eca246` · **Date (UTC):** `2026-12-07 09:22 UTC` · **Passed:** `19/19` · **Workflow:** [GitHub Actions Run](https://github.com/vps-craft/yabs-ng/actions/runs/47788650982)
+**Version:** `v0.7.3` · **Ref:** `main` · **Commit:** `6eca246` · **Date (UTC):** `2026-12-07 09:22 UTC` · **Passed:** `19/19` · **Workflow:** GitHub Actions Run `47788650982`
 
 | Status | Image | Pkg | Detected Distro | CPU Model | SC | MC | Steal | CPU PSI | Freq Drop | Verdict |
 | :---: | :--- | :---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |

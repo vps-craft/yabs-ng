@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn ion_full_preflight_discloses_the_reduced_targets() {
+    fn low_ram_256m_full_preflight_discloses_the_reduced_targets() {
         let mut system = SystemFingerprint::default();
         system.memory.effective_available_bytes = Some(260_151_706);
         system.storage.workdir_avail_bytes = 20 << 30;
@@ -852,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn kvm_1t_low_ram_full_keeps_the_standard_disk_budget() {
+    fn low_ram_kvm_full_keeps_the_standard_disk_budget() {
         let mut system = SystemFingerprint::default();
         system.cpu.available_cpus = vec![0];
         system.memory.effective_available_bytes = Some(651 << 20);

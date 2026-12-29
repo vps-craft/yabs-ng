@@ -2,7 +2,7 @@ use super::*;
 use yabs_core::rating::{Grade, HealthStatus};
 
 #[test]
-fn kvm_std_cpu_and_network_advice_leaves_healthy_disk_out() {
+fn kvm_cpu_and_network_advice_leaves_healthy_disk_out() {
     let telemetry = StabilityTelemetry {
         psi_cpu_some_pct: Metric::Measured(15.3),
         ..Default::default()

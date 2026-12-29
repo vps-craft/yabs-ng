@@ -3,8 +3,8 @@ YABS-NG Diff | Compare
 Envelope
 [WARN] disk_engine fio (YABS-compat,
 incompressible) -> different disk engine
-[INFO] cpu_model ARM Neoverse N2
-Cobalt) -> Other processor | sample
+[INFO] cpu_model ARM Neoverse N2 -> Other
+processor | sample
 
 --------------------------------------------------
 Metric

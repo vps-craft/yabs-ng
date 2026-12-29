@@ -44,8 +44,7 @@ Mode: Net-iperf3 · Privacy: Redacted · Seed
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s
 Seeded Deterministic Suite)
-  Processor         : ARM Neoverse N2
-                      / Cobalt) (4 logical
+  Processor         : ARM Neoverse N2 (4 logical
                       available) · 3000 MHz max ·
                       AES ✔ · NEON ✔ · SVE ✔ ·
                       CRC32 ✔
